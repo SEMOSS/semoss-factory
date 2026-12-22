@@ -1,0 +1,66 @@
+# The SEMOSS image for the end-to-end gates: the published semoss-dev image, which has
+# Tomcat, Java and Python, with this run's Monolith war (the Semoss jar is inside it) and
+# this run's Semoss py and js folders in place of its own.
+#
+# It's the factory's own file, so that a change to a local setup in another repository
+# can't break a run. It started as Monolith's local-docker-testing/Dockerfile. What it
+# still relies on is where the base image keeps these files:
+#   $TOMCAT_HOME/webapps/Monolith   the server, with a web.xml set up for the image
+#   /opt/semosshome/py and js       the Python and Node.js code
+#   /opt/semosshome/RDF_Map.prop    the settings
+#
+# start-stack/action.yml puts monolith.war, py/ and js/ in the build context.
+ARG BASE=quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest
+FROM ${BASE}
+
+USER root
+
+# The war replaces the server, but keeps the image's own web.xml.
+COPY --chown=default:root monolith.war /tmp/monolith.war
+RUN set -eux; \
+	cd "$TOMCAT_HOME/webapps"; \
+	cp Monolith/WEB-INF/web.xml /tmp/web.xml; \
+	rm -rf Monolith; \
+	mkdir Monolith; \
+	cd Monolith; \
+	unzip -q /tmp/monolith.war; \
+	cp /tmp/web.xml WEB-INF/web.xml; \
+	rm /tmp/monolith.war /tmp/web.xml; \
+	chown -R default:root "$TOMCAT_HOME/webapps/Monolith"
+
+RUN rm -rf /opt/semosshome/py /opt/semosshome/js
+COPY --chown=default:root py /opt/semosshome/py
+
+# Node.js for running an agent's Node code. The layer matches the one in Semoss's own
+# docker/Dockerfile.* files, and can go once the published base image has it.
+ARG NODE_VERSION=24.22.1
+ENV NODE_HOME=/opt/node
+RUN set -eux; \
+	case "$(uname -m)" in \
+		x86_64) nodeArch=x64 ;; \
+		aarch64|arm64) nodeArch=arm64 ;; \
+		*) echo "no Node.js build for $(uname -m)"; exit 1 ;; \
+	esac; \
+	nodeTar="node-v${NODE_VERSION}-linux-${nodeArch}.tar.gz"; \
+	cd /tmp; \
+	curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/${nodeTar}"; \
+	curl -fsSL -o node-SHASUMS256.txt "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"; \
+	grep " ${nodeTar}" node-SHASUMS256.txt | sha256sum -c -; \
+	mkdir -p "/opt/node-v${NODE_VERSION}"; \
+	tar -xzf "${nodeTar}" -C "/opt/node-v${NODE_VERSION}" --strip-components=1; \
+	ln -sfn "/opt/node-v${NODE_VERSION}" /opt/node; \
+	rm -f "${nodeTar}" node-SHASUMS256.txt; \
+	/opt/node/bin/node --version
+
+# The Node.js packages come from the lock file. The setting is off by default, as in the
+# product's image; writing it here lets a run turn it on.
+COPY --chown=default:root js /opt/semosshome/js
+RUN set -eux; \
+	cd /opt/semosshome/js/node_env; \
+	PATH="/opt/node/bin:$PATH" /opt/node/bin/npm ci --omit=dev --no-audit --no-fund; \
+	chown -R default:root /opt/semosshome/js; \
+	if ! grep -q "^AGENT_DEFAULT_TOOLS_ENABLE_NODE" /opt/semosshome/RDF_Map.prop; then \
+		printf 'AGENT_DEFAULT_TOOLS_ENABLE_NODE\tfalse\n' >> /opt/semosshome/RDF_Map.prop; \
+	fi
+
+USER 1001

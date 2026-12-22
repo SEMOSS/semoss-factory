@@ -62,16 +62,21 @@ runs:
           && mvn -s ./settings.xml --batch-mode clean install -DskipTests)
         (cd Monolith && mvn -s ./settings.xml --batch-mode clean install -DskipTests -Dci.version="$version")
 
+    # The Dockerfile is the factory's own. Its build context holds only the three things it
+    # copies: this run's war, and Semoss's py and js folders without tests or installed packages.
     - name: Build the image from this run's code
       shell: bash
-      working-directory: Monolith
+      env:
+        GATE_DIR: ${{ github.action_path }}/..
       run: |
         set -euo pipefail
-        rm -rf target/docker-js target/docker-py target/docker-artifacts
-        cp -R ../Semoss/js target/docker-js && rm -rf target/docker-js/node_env/node_modules
-        mkdir -p target/docker-py target/docker-artifacts
-        tar -C ../Semoss/py --exclude='./testing' --exclude='./install_config/.venv' --exclude='__pycache__' -cf - . | tar -C target/docker-py -xf -
-        docker build -f local-docker-testing/Dockerfile -t "$SEMOSS_E2E_IMAGE" .
+        ctx="$RUNNER_TEMP/semoss-image"
+        rm -rf "$ctx" && mkdir -p "$ctx/py"
+        cp Monolith/target/monolith-*.war "$ctx/monolith.war"
+        cp -R Semoss/js "$ctx/js" && rm -rf "$ctx/js/node_env/node_modules"
+        tar -C Semoss/py --exclude='./testing' --exclude='./install_config/.venv' --exclude='__pycache__' -cf - . | tar -C "$ctx/py" -xf -
+        docker build -f "$GATE_DIR/Dockerfile.semoss" -t "$SEMOSS_E2E_IMAGE" "$ctx"
+        rm -rf "$ctx"
 
     - uses: actions/checkout@v4
       if: inputs.ui_ref != ''

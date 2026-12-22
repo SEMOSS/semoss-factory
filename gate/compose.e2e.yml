@@ -1,8 +1,8 @@
 # The SEMOSS stack for the end-to-end gate: the image built from this run's Semoss,
 # Monolith and semoss-ui, PostgreSQL for the system databases, and a fake model server.
-# Based on Semoss/docker-compose-examples/semoss-with-postgres.yml and
-# Monolith/local-docker-testing. Nothing here reaches a real model provider or an
-# outside data source, so a run gives the same answer every time.
+# The image comes from Dockerfile.semoss, next to this file. The settings started from
+# Semoss/docker-compose-examples/semoss-with-postgres.yml. Nothing here reaches a real
+# model provider or an outside data source, so a run gives the same answer every time.
 name: ${E2E_PROJECT:-semoss-e2e}
 
 services:
