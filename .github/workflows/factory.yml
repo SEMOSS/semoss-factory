@@ -108,9 +108,10 @@ jobs:
       - name: Build the packages
         working-directory: semoss-ui
         run: pnpm run build
+      # One failing package must not stop the packages after it; the job still fails.
       - name: Unit tests
         working-directory: semoss-ui
-        run: pnpm test
+        run: pnpm test --continue=always
       - name: Biome (reported only)
         if: always()
         continue-on-error: true
