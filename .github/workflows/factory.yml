@@ -1,7 +1,7 @@
-# The factory's main run. It only reads SEMOSS/Semoss, SEMOSS/Monolith, SEMOSS/semoss-ui and
-# SEMOSS/e2e: it checks out their code, builds and starts SEMOSS on this run's runner, runs the
-# gates, and keeps every result here (job results, the run summary, artifacts, and one issue
-# in this repo while the scheduled run on dev is red). It writes nothing to any other repo.
+# The factory's main run. It only reads SEMOSS/Semoss, SEMOSS/Monolith and SEMOSS/semoss-ui:
+# it checks out their code, builds and starts SEMOSS on this run's runner, runs the gates,
+# and keeps every result here (job results, the run summary, artifacts, and one issue in
+# this repo while the scheduled run on dev is red). It writes nothing to any other repo.
 #
 # Runs on its own on weekdays against dev, and by hand with any refs:
 #   a branch, tag or SHA, or refs/pull/123/head to check an open PR without touching it.
@@ -13,7 +13,7 @@ name: Factory run
 
 on:
   schedule:
-    # 06:00 UTC on weekdays, 1 AM in New York, before SEMOSS/e2e's own 09:00 UTC run.
+    # 06:00 UTC on weekdays, 1 AM in New York.
     - cron: "0 6 * * 1-5"
   workflow_dispatch:
     inputs:
@@ -54,14 +54,26 @@ jobs:
         with: { repository: "${{ env.MONOLITH_REPO }}", ref: "${{ env.MONOLITH_REF }}", path: Monolith, persist-credentials: false }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21", cache: maven, cache-dependency-path: "Semoss/pom.xml\nMonolith/pom.xml" }
-      - name: Build and test Semoss, then Monolith against it
+      # Semoss is built first without its tests, so Monolith's tests run even on a day
+      # when Semoss's fail. The job is red if either test run fails.
+      - name: Build Semoss
+        id: semoss-build
         run: |
           set -euo pipefail
           version=$(sed -n 's:.*<ci.version>\(.*\)</ci.version>.*:\1:p' Monolith/pom.xml | head -1)
           echo "Building version $version"
-          (cd Semoss && mvn -s ./settings.xml --batch-mode versions:set-property -Dproperty=ci.version -DnewVersion="$version" -DgenerateBackupPoms=false \
-            && mvn -s ./settings.xml --batch-mode clean install)
-          (cd Monolith && mvn -s ./settings.xml --batch-mode clean install -Dci.version="$version")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          cd Semoss
+          mvn -s ./settings.xml --batch-mode versions:set-property -Dproperty=ci.version -DnewVersion="$version" -DgenerateBackupPoms=false
+          mvn -s ./settings.xml --batch-mode clean install -DskipTests
+      - name: Semoss unit tests
+        if: steps.semoss-build.outcome == 'success'
+        working-directory: Semoss
+        run: mvn -s ./settings.xml --batch-mode surefire:test
+      - name: Build Monolith and run its tests
+        if: always() && steps.semoss-build.outcome == 'success'
+        working-directory: Monolith
+        run: mvn -s ./settings.xml --batch-mode clean install -Dci.version="$VERSION"
       - name: Keep the test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -89,6 +101,11 @@ jobs:
       - name: Install dependencies
         working-directory: semoss-ui
         run: pnpm install --frozen-lockfile --ignore-scripts
+      # semoss-ui's test task does not build the packages it imports first (for example
+      # @semoss/ui/next resolves to dist/), so on a clean checkout the build comes first.
+      - name: Build the packages
+        working-directory: semoss-ui
+        run: pnpm run build
       - name: Unit tests
         working-directory: semoss-ui
         run: pnpm test
@@ -149,14 +166,16 @@ jobs:
           docker compose -f compose.e2e.yml -p "$E2E_PROJECT" down -v || true
           docker image rm "$SEMOSS_E2E_IMAGE" || true
 
-  # Gate 4: SEMOSS/e2e's browser scenarios tagged @Smoke, against this code and this
-  # semoss-ui. Report only: its result never makes the run red.
+  # Gate 4: a few browser checks of our own (gate/browser/checks.py) against this code
+  # and this semoss-ui. Report only: its result never makes the run red.
   browser-smoke:
     name: browser-smoke
     if: github.event_name == 'schedule' || inputs.browser
     continue-on-error: true
-    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    # Pinned to Ubuntu 24.04, which Playwright supports; on Dec 22, 2026 ubuntu-latest
+    # was 26.04 and Playwright would not install Chromium there.
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-24.04' }}
+    timeout-minutes: 75
     steps:
       - name: Check out the factory
         uses: actions/checkout@v4
@@ -171,33 +190,32 @@ jobs:
           monolith_ref: ${{ env.MONOLITH_REF }}
           ui_repo: ${{ env.UI_REPO }}
           ui_ref: ${{ env.UI_REF }}
-      - name: Check out the browser suite
-        uses: actions/checkout@v4
-        with: { repository: SEMOSS/e2e, path: e2e, persist-credentials: false }
-      # A fresh server has no users, so the suite's own setup creates its accounts first,
-      # with this run's password (NATIVE_PASSWORD and ADMIN_PASSWORD, set by start-stack).
-      - name: Create the test accounts and run the smoke scenarios
-        working-directory: e2e
-        env:
-          URLS: ${{ steps.stack.outputs.url }}/
-          API_ENDPOINT: Monolith
-          FRONTEND: SemossWeb
-          headless: "true"
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - name: Install Playwright and Chromium
         run: |
-          set -euo pipefail
-          cp ../factory/gate/browser/FactorySmokeSuite.java src/test/java/aicore/suite/
-          mvn --batch-mode -q test-compile
-          mvn --batch-mode exec:java -e -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps chromium"
-          mvn --batch-mode exec:java -Dexec.classpathScope=test -Dexec.mainClass=aicore.base.TestUsersSetup
-          mvn --batch-mode -Dtest=aicore.suite.FactorySmokeSuite test
+          python -m pip install --quiet playwright==1.66.1
+          python -m playwright install --with-deps chromium
+      - name: Run the browser checks
+        env:
+          SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
+          UI_URL: ${{ steps.stack.outputs.url }}/SemossWeb/
+          E2E_JUNIT: ${{ github.workspace }}/browser-junit.xml
+          E2E_SHOTS: ${{ github.workspace }}/browser-shots
+        run: python factory/gate/browser/checks.py
+      - name: Save the server logs
+        if: always()
+        working-directory: factory/gate
+        run: docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color > "$GITHUB_WORKSPACE/stack.log" 2>&1 || true
       - name: Keep the reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: browser-smoke-reports
           path: |
-            e2e/target/cucumber-report.html
-            e2e/target/cucumber-junit.xml
+            browser-junit.xml
+            browser-shots/
+            stack.log
           if-no-files-found: ignore
           retention-days: 14
       - name: Stop the stack
@@ -233,7 +251,7 @@ jobs:
             echo "| Gate 1: semoss-ui unit tests | $UI_REPO@$UI_REF | $UI |"
             echo "| Gate 2: Semoss + Monolith build and unit tests | $SEMOSS_REPO@$SEMOSS_REF, $MONOLITH_REPO@$MONOLITH_REF | $STACK |"
             echo "| Gate 3: API journeys on a running stack | same | $E2E |"
-            echo "| Gate 4: browser smoke (report only) | same, with $UI_REPO@$UI_REF | $BROWSER |"
+            echo "| Gate 4: browser checks (report only) | same, with $UI_REPO@$UI_REF | $BROWSER |"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep one issue open here while the scheduled run is red
         if: github.event_name == 'schedule'

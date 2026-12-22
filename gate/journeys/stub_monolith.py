@@ -18,6 +18,15 @@ FAKE_LLM = os.environ.get("FAKE_LLM_URL", "http://fake-llm:8000/v1")
 FAIL = os.environ.get("STUB_FAIL_PIXEL", "")
 SESSIONS, USERS, PROJECTS, ENGINES = {}, {}, {}, {}
 TOKEN = "stub-csrf-token"
+# Like Monolith's NoUserExistsFilter: until an admin exists, every /api call except the
+# config ones is answered with 302 to the setup page. SMSS_INITIAL_ADMIN names one.
+INITIAL_ADMIN = os.environ.get("SMSS_INITIAL_ADMIN", "")
+OPEN_WITHOUT_USERS = {"/Monolith/api/config", "/Monolith/api/config/fetchCsrf"}
+
+
+def needs_admin(path):
+    return (not INITIAL_ADMIN and path.startswith("/Monolith/api/")
+            and path not in OPEN_WITHOUT_USERS)
 
 
 class H(BaseHTTPRequestHandler):
@@ -47,6 +56,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path.split("?")[0]
+        if needs_admin(p):
+            self._send(302, {"errorMessage": "Need to redirect to /setAdmin/"})
+            return
         if p == "/Monolith/health/ready":
             self._send(200, {"status": "READY", "startupComplete": True})
         elif p == "/Monolith/health/details":
@@ -64,6 +76,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = self.path.split("?")[0]
+        if needs_admin(p):
+            self._send(302, {"errorMessage": "Need to redirect to /setAdmin/"})
+            return
         if self.headers.get("X-CSRF-Token") != TOKEN:
             self._send(403, {"errorMessage": "CSRF token missing"})
             return

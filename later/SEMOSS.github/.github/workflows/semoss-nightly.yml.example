@@ -1,6 +1,5 @@
 # Copy into SEMOSS/Semoss as .github/workflows/nightly-e2e.yml once the PR gate is stable.
-# Runs the full stack against dev every night, with the full browser suite, and opens
-# an issue when it fails so a red night does not go unnoticed.
+# Runs the full stack against dev every night, with the browser checks.
 name: Nightly end-to-end
 
 on:
@@ -16,4 +15,4 @@ jobs:
     uses: SEMOSS/.github/.github/workflows/semoss-e2e.yml@main
     with:
       ui_ref: dev
-      browser_suite: FullSuite
+      browser: true

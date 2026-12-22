@@ -15,6 +15,9 @@ services:
     environment:
       FAKE_LLM_URL: http://fake-llm:8000/v1
       STUB_FAIL_PIXEL: ${STUB_FAIL_PIXEL:-}
+      # The same first-admin setting as compose.e2e.yml. Run with STUB_INITIAL_ADMIN= (empty)
+      # to check that the journeys fail the way they did on Dec 22 without it.
+      SMSS_INITIAL_ADMIN: ${STUB_INITIAL_ADMIN-factory-initial-admin}
     command: ["python", "/journeys/stub_monolith.py"]
     depends_on: [fake-llm]
 

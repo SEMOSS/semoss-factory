@@ -1,6 +1,6 @@
 # Reusable end-to-end gate. Two jobs, two results:
 #   e2e-smoke      gate 3: the API journeys; this is the one to make required
-#   browser-smoke  gate 4: SEMOSS/e2e's browser suite; report only, never required
+#   browser-smoke  gate 4: the factory's browser checks; report only, never required
 # Each job builds the product from the given refs, starts it under names of its own with
 # PostgreSQL and a fake model server, and throws it away afterwards. Model calls go to the
 # fake server and no outside data source is used, so a run gives the same result every time.
@@ -23,10 +23,10 @@ on:
         description: Leave empty to keep the base image's semoss-ui.
         type: string
         default: ""
-      browser_suite:
-        description: SEMOSS/e2e suite class for the browser-smoke job, such as FeSmokeSuite. Empty skips that job.
-        type: string
-        default: ""
+      browser:
+        description: Also run the browser checks (report only).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -88,7 +88,7 @@ jobs:
 
   browser-smoke:
     name: browser-smoke
-    if: inputs.browser_suite != ''
+    if: inputs.browser
     runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 90
     steps:
@@ -107,33 +107,30 @@ jobs:
           ui_repo: ${{ inputs.ui_repo }}
           ui_ref: ${{ inputs.ui_ref }}
 
-      - name: Check out the browser suite
-        uses: actions/checkout@v4
-        with: { repository: SEMOSS/e2e, path: e2e }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
 
-      # A fresh server has no users, so the suite's own setup creates its accounts first,
-      # with this run's password (NATIVE_PASSWORD and ADMIN_PASSWORD, set by start-stack).
-      - name: Create the test accounts and run the suite
-        working-directory: e2e
-        env:
-          URLS: ${{ steps.stack.outputs.url }}/
-          API_ENDPOINT: Monolith
-          FRONTEND: SemossWeb
-          headless: "true"
-          SUITE: ${{ inputs.browser_suite }}
+      - name: Install Playwright and Chromium
         run: |
-          set -euo pipefail
-          mvn --batch-mode -q test-compile
-          mvn --batch-mode exec:java -e -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps chromium"
-          mvn --batch-mode exec:java -Dexec.classpathScope=test -Dexec.mainClass=aicore.base.TestUsersSetup
-          mvn --batch-mode -Dtest="aicore.suite.${SUITE}" test
+          python -m pip install --quiet playwright==1.66.1
+          python -m playwright install --with-deps chromium
+
+      - name: Run the browser checks
+        env:
+          SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
+          UI_URL: ${{ steps.stack.outputs.url }}/SemossWeb/
+          E2E_JUNIT: ${{ github.workspace }}/browser-junit.xml
+          E2E_SHOTS: ${{ github.workspace }}/browser-shots
+        run: python gate/e2e-gate/browser/checks.py
 
       - name: Keep the reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: browser-smoke-reports
-          path: e2e/target/cucumber-report.html
+          path: |
+            browser-junit.xml
+            browser-shots/
           if-no-files-found: ignore
           retention-days: 14
 

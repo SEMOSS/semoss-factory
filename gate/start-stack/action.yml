@@ -27,9 +27,6 @@ runs:
         echo "::add-mask::$pw"
         {
           echo "E2E_PASSWORD=$pw"
-          # SEMOSS/e2e reads these for the accounts it creates on a fresh server.
-          echo "NATIVE_PASSWORD=$pw"
-          echo "ADMIN_PASSWORD=$pw"
           echo "E2E_PROJECT=e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
           echo "SEMOSS_E2E_IMAGE=semoss-e2e:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
         } >> "$GITHUB_ENV"

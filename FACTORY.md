@@ -50,9 +50,13 @@ cheap checks fail fast and the slow ones run on code that already builds.
 | 1. Lint and unit tests | Every PR, each repo | The changed code is well formed and its own tests pass (Semoss, Monolith, semoss-ui) | Yes |
 | 2. `stack / build-and-test` | Every Semoss and Monolith PR | This Semoss and this Monolith build together, and both test suites pass, including Monolith's OpenAPI and server-config contract tests | Yes |
 | 3. `e2e / e2e-smoke` | Every PR in Semoss, Monolith and semoss-ui | The product starts from this PR's code, reports ready and healthy, and the core journeys pass through its API: sign in, run a pixel, create and delete a project, call a model | Yes, once it has been stable for two weeks |
-| 4. `e2e / browser-smoke` (`FeSmokeSuite` in SEMOSS/e2e) | Every semoss-ui PR, as its own check | A user can sign in and use the main pages in a real browser | No; report only until the team decides |
-| 5. Nightly full run (`FullSuite`, sandbox modes, Snyk) | Every night on `dev` | Everything else still works, across sandbox modes and dependencies | No; a failure opens an issue |
+| 4. `browser-smoke` (`gate/browser/checks.py`) | Every semoss-ui PR, as its own check | A person can open the sign-in page, sign in, use the sidebar and open a project's page in a real browser, with no uncaught script errors | No; report only until the team decides |
+| 5. Nightly run (proposal) | Every night on `dev` | Gates 1 to 4, plus a longer set of the factory's own API journeys and browser checks, each added for a break that really happened, across sandbox modes, and a Snyk scan | No; a failure opens an issue |
 | 6. Release check | Before each release | The nightly run is green and the release image starts and passes gate 3 | Yes, for the release |
+
+The factory's checks are its own (Kunal Patel, Dec 22, 2026) and use no other test suite. They
+start small, find pages only by the `data-testid` values that semoss-ui sets, and wait for what
+they need instead of sleeping. A new check is added for a break that really happened.
 
 Rules for every gate:
 
@@ -61,8 +65,8 @@ Rules for every gate:
   provider or an outside data source.
 - **A red check is fixed in the PR.** Tests are not skipped or deleted to get green, and
   `SKIP_TESTS` is not used on pull requests.
-- **Flaky tests.** A test that fails and then passes on a rerun of the same commit is
-  flaky. Tag it `@Quarantined`, open an issue for its owner, and it stops blocking. A
+- **Flaky tests.** Nothing is retried automatically. A test that fails and then passes on a
+  rerun of the same commit is flaky. Tag it `@Quarantined`, open an issue for its owner, and it stops blocking. A
   quarantined test that is not fixed in two weeks is fixed or deleted by its owner.
 - **No stored secrets.** Each run starts a new stack and makes its own test password,
   so the gates need no org secret and run the same for pull requests from forks.

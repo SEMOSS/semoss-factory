@@ -45,6 +45,9 @@ jobs:
           git diff --name-only --diff-filter=ACMR -z "$BASE_SHA"...HEAD \
             | xargs -0 -r pnpm exec biome check --no-errors-on-unmatched --files-ignore-unknown=true
 
+      - name: Build the packages the tests import
+        run: pnpm run build
+
       - name: Unit tests
         run: pnpm test
 
@@ -56,4 +59,4 @@ jobs:
       ui_ref: ${{ github.event.pull_request.head.sha }}
       semoss_ref: ${{ github.event.pull_request.base.ref }}
       monolith_ref: ${{ github.event.pull_request.base.ref }}
-      browser_suite: FeSmokeSuite
+      browser: true

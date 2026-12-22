@@ -10,12 +10,11 @@ semoss-ui choose to run the gates on their own PRs. Each needs their agreement a
 | --- | --- | --- |
 | `SEMOSS.github/.github/workflows/semoss-stack.yml` | SEMOSS/.github | Reusable gate 2 for product PRs |
 | `SEMOSS.github/.github/workflows/semoss-e2e.yml` | SEMOSS/.github, with this repo's `gate/` copied in as `e2e-gate/` | Reusable gates 3 and 4 for product PRs, on per-run CodeBuild runners |
-| `SEMOSS.github/.github/workflows/semoss-nightly.yml.example` | SEMOSS/Semoss | Gate 5, the nightly full run |
+| `SEMOSS.github/.github/workflows/semoss-nightly.yml.example` | SEMOSS/Semoss | Gate 5, the nightly run |
 | `SEMOSS.github/.github/ISSUE_TEMPLATE/agent-task.yml` | SEMOSS/.github | The org's Agent-ready Task template |
 | `SEMOSS.github/.github/PULL_REQUEST_TEMPLATE.md`, `Semoss/.github/PULL_REQUEST_TEMPLATE.md` | SEMOSS/.github and SEMOSS/Semoss | PR template with issue, verification and agent sections |
 | `Semoss/…/stack-check.yml`, `monolith/…/stack-check.yml`, `semoss-ui/…/quality.yml` | Each product repo | Call the gates on every PR |
 | `org-rulesets/dev-required-checks.json` | Org settings, Rulesets, Import | Makes gate 2 required on Semoss and Monolith. Ships disabled |
-| `e2e/patches/0001-smoke-tags-and-branch-vars.patch` | SEMOSS/e2e | Makes `FeSmokeSuite` select the `@Smoke` scenarios and makes the branch settings in `docker.yaml` take effect |
 
 Semoss already has rulesets on `dev` and `main` (no deletion, no force-push, 3 approvals with
 code-owner review), which org admins and one team bypass. Changing the review rule is a decision
