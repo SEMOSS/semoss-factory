@@ -69,7 +69,9 @@ jobs:
       - name: Semoss unit tests
         if: steps.semoss-build.outcome == 'success'
         working-directory: Semoss
-        run: mvn -s ./settings.xml --batch-mode surefire:test
+        # The test phase, not surefire:test alone, so the plugins that set up the test JVM
+        # (its argLine) run first. The code is already compiled, so this only runs the tests.
+        run: mvn -s ./settings.xml --batch-mode test -Dci.version="$VERSION"
       - name: Build Monolith and run its tests
         if: always() && steps.semoss-build.outcome == 'success'
         working-directory: Monolith
@@ -145,6 +147,12 @@ jobs:
           E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
           E2E_JUNIT: ${{ github.workspace }}/e2e-junit.xml
         run: python3 factory/gate/journeys/smoke.py
+      - name: Show the server's state in this log
+        if: failure()
+        working-directory: factory/gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" ps -a || true
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color --tail 300 semoss || true
       - name: Save the server logs
         if: always()
         working-directory: factory/gate
@@ -203,6 +211,12 @@ jobs:
           E2E_JUNIT: ${{ github.workspace }}/browser-junit.xml
           E2E_SHOTS: ${{ github.workspace }}/browser-shots
         run: python factory/gate/browser/checks.py
+      - name: Show the server's state in this log
+        if: failure()
+        working-directory: factory/gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" ps -a || true
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color --tail 300 semoss || true
       - name: Save the server logs
         if: always()
         working-directory: factory/gate

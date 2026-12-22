@@ -133,7 +133,10 @@ def j_sign_in(c):
     c.fetch_csrf()
     _, who, _ = c.call("GET", "/api/auth/whoami")
     if USER not in json.dumps(who):
-        raise Fail(f"whoami does not show {USER}: {str(who)[:300]}")
+        # Name the cookies the server set, with their flags but never their values, so a
+        # session cookie that is never sent back (for example a Secure one over http) shows.
+        cookies = ", ".join(f"{k.name} (path {k.path}{', Secure' if k.secure else ''})" for k in c.jar)
+        raise Fail(f"whoami does not show {USER}: {str(who)[:300]}; cookies held: {cookies or 'none'}")
 
 
 def j_pixel_round_trip(c):

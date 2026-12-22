@@ -30,6 +30,10 @@ services:
       # Monolith's NoUserExistsFilter) until an admin exists. This names one, so the
       # journeys can register and sign in. Nobody signs in as it.
       SMSS_INITIAL_ADMIN: factory-initial-admin
+      # Monolith marks its cookies Secure when SameSite is None, its default, and a
+      # Secure cookie is never sent back over this stack's plain http. Lax keeps the
+      # signed-in session working here.
+      SAMESITE_COOKIE: lax
       # Scheduled jobs off, so nothing runs on its own during a test. This assumes the
       # image passes SCHEDULER_FORCE_DISABLE through to RDF_Map.prop like its other keys.
       SCHEDULER_FORCE_DISABLE: "true"
