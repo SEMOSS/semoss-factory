@@ -37,6 +37,6 @@ jobs:
           fi
       - name: A fresh server with no admin fails the journeys
         run: |
-          if STUB_INITIAL_ADMIN= bash gate/selftest.sh; then
+          if STUB_INITIAL_ADMIN='' bash gate/selftest.sh; then
             echo "::error::The missing first admin was not caught"; exit 1
           fi
