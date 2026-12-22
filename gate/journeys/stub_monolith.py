@@ -2,7 +2,7 @@
 """A tiny stand-in for Monolith, used only to test smoke.py itself.
 
 It answers the endpoints the journeys call, the way Monolith does: health probes, the
-CSRF fetch, native sign-in, whoami and runPixel for the pixels the journeys send. LLM
+CSRF fetch, native sign-in, the signed-in login list and runPixel for the pixels the journeys send. LLM
 pixels are forwarded to FAKE_LLM_URL, so the model journey's network path is real.
 Set STUB_FAIL_PIXEL to a pixel name to make that pixel return an ERROR, which checks
 that smoke.py reports a failure. It proves nothing about SEMOSS.
@@ -49,7 +49,8 @@ class H(BaseHTTPRequestHandler):
         if new_session:
             sid = uuid.uuid4().hex
             SESSIONS[sid] = None
-            self.send_header("Set-Cookie", f"JSESSIONID={sid}; Path=/Monolith")
+            # Secure, as Monolith marks its session cookie, so the journeys must send it back
+            self.send_header("Set-Cookie", f"JSESSIONID={sid}; Path=/Monolith; Secure")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -65,12 +66,10 @@ class H(BaseHTTPRequestHandler):
             self._send(200, {"status": "UP", "resources": {"LocalMasterDatabase": "UP", "security": "UP"}})
         elif p == "/Monolith/api/config/fetchCsrf":
             self._send(200, True, {"X-CSRF-Token": TOKEN}, new_session=self._session() is None)
-        elif p == "/Monolith/api/auth/whoami":
+        elif p == "/Monolith/api/auth/logins":
             sid = self._session()
-            if not sid or not SESSIONS.get(sid):
-                self._send(401, {"errorMessage": "not signed in"})
-            else:
-                self._send(200, {"NATIVE": {"id": SESSIONS[sid], "name": "E2E Smoke"}})
+            user = SESSIONS.get(sid) if sid else None
+            self._send(200, {"NATIVE": "E2E Smoke"} if user else {})
         else:
             self._send(404, {"errorMessage": "not found"})
 
@@ -131,7 +130,7 @@ class H(BaseHTTPRequestHandler):
                 out, types = {"response": text}, ["OPERATION"]
             else:
                 out, types = f"unknown pixel {name}", ["INVALID_SYNTAX"]
-            self._send(200, {"insightId": body.get("insightId") if body.get("insightId") != "new" else uuid.uuid4().hex,
+            self._send(200, {"insightID": body.get("insightId") if body.get("insightId") != "new" else uuid.uuid4().hex,
                              "pixelReturn": [{"pixelExpression": expr, "output": out, "operationType": types}]})
         else:
             self._send(404, {"errorMessage": "not found"})

@@ -59,6 +59,11 @@ class Client:
         if self.csrf and method != "GET":
             hdrs["X-CSRF-Token"] = self.csrf
         hdrs.update(headers or {})
+        # Monolith marks its session cookie Secure. Over this stack's plain http a browser
+        # still sends it to localhost, but Python's cookie jar would not, so the flag is
+        # dropped here. The stack is local and thrown away after the run.
+        for cookie in self.jar:
+            cookie.secure = False
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
             with self.opener.open(req, timeout=120) as resp:
@@ -131,18 +136,19 @@ def j_sign_in(c):
     if isinstance(body, dict) and body.get("errorMessage"):
         raise Fail(f"login refused: {body['errorMessage']}")
     c.fetch_csrf()
-    _, who, _ = c.call("GET", "/api/auth/whoami")
-    if USER not in json.dumps(who):
-        # Name the cookies the server set, with their flags but never their values, so a
-        # session cookie that is never sent back (for example a Secure one over http) shows.
-        cookies = ", ".join(f"{k.name} (path {k.path}{', Secure' if k.secure else ''})" for k in c.jar)
-        raise Fail(f"whoami does not show {USER}: {str(who)[:300]}; cookies held: {cookies or 'none'}")
+    # /api/auth/logins names who is signed in to this session, by login type. (whoami
+    # answers with the servlet container's own principal, which a native login never sets.)
+    _, logins, _ = c.call("GET", "/api/auth/logins")
+    if not isinstance(logins, dict) or "NATIVE" not in logins:
+        cookies = ", ".join(f"{k.name} (path {k.path})" for k in c.jar)
+        raise Fail(f"no native sign-in in this session after login: {str(logins)[:300]}; "
+                   f"cookies held: {cookies or 'none'}")
 
 
 def j_pixel_round_trip(c):
     """semoss-ui's main call works: a pixel runs in a new insight and reads the user's engines."""
     out = c.pixel("MyEngines();")
-    if not out.get("insightId"):
+    if not out.get("insightID"):
         raise Fail("runPixel did not open an insight")
 
 

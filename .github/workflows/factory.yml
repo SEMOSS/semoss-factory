@@ -151,8 +151,13 @@ jobs:
         if: failure()
         working-directory: factory/gate
         run: |
+          sleep 20
           docker compose -f compose.e2e.yml -p "$E2E_PROJECT" ps -a || true
-          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color --tail 300 semoss || true
+          echo "--- Tomcat stops, starts and errors in the whole log"
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color semoss 2>&1 \
+            | grep -E "Stopping|Pausing|Starting ProtocolHandler|Server startup|SEVERE|OutOfMemory|Killed|Exception" | tail -60 || true
+          echo "--- the last 200 lines"
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color --tail 200 semoss || true
       - name: Save the server logs
         if: always()
         working-directory: factory/gate
@@ -215,8 +220,13 @@ jobs:
         if: failure()
         working-directory: factory/gate
         run: |
+          sleep 20
           docker compose -f compose.e2e.yml -p "$E2E_PROJECT" ps -a || true
-          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color --tail 300 semoss || true
+          echo "--- Tomcat stops, starts and errors in the whole log"
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color semoss 2>&1 \
+            | grep -E "Stopping|Pausing|Starting ProtocolHandler|Server startup|SEVERE|OutOfMemory|Killed|Exception" | tail -60 || true
+          echo "--- the last 200 lines"
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color --tail 200 semoss || true
       - name: Save the server logs
         if: always()
         working-directory: factory/gate

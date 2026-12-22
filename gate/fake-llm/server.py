@@ -46,6 +46,27 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": {"message": "not found"}})
 
+    def _stream(self, req, text):
+        """The same reply as server-sent events, the way SEMOSS asks for it."""
+        base = {"id": "chatcmpl-e2e", "object": "chat.completion.chunk",
+                "created": int(time.time()), "model": req.get("model", MODEL)}
+        chunks = [
+            {**base, "choices": [{"index": 0, "finish_reason": None,
+                                  "delta": {"role": "assistant", "content": text}}]},
+            {**base, "choices": [{"index": 0, "finish_reason": "stop", "delta": {}}]},
+        ]
+        if (req.get("stream_options") or {}).get("include_usage"):
+            chunks.append({**base, "choices": [],
+                           "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for chunk in chunks:
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.close_connection = True
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         try:
@@ -57,6 +78,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": {"message": "not found"}})
             return
         text = reply_for(req.get("messages"))
+        if req.get("stream"):
+            self._stream(req, text)
+            return
         self._send(200, {
             "id": "chatcmpl-e2e",
             "object": "chat.completion",

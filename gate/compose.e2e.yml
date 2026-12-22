@@ -30,13 +30,19 @@ services:
       # Monolith's NoUserExistsFilter) until an admin exists. This names one, so the
       # journeys can register and sign in. Nobody signs in as it.
       SMSS_INITIAL_ADMIN: factory-initial-admin
-      # Monolith marks its cookies Secure when SameSite is None, its default, and a
-      # Secure cookie is never sent back over this stack's plain http. Lax keeps the
-      # signed-in session working here.
-      SAMESITE_COOKIE: lax
       # Scheduled jobs off, so nothing runs on its own during a test. This assumes the
       # image passes SCHEDULER_FORCE_DISABLE through to RDF_Map.prop like its other keys.
       SCHEDULER_FORCE_DISABLE: "true"
+      # A model call keeps its room in the model log database, so it has to be on, as in
+      # Monolith's local-docker-compose example.
+      MODEL_INFERENCE_LOGS_ENABLED: "true"
+      CUSTOM_MODEL_INFERENCE_LOGS_RDBMS_TYPE: postgres
+      CUSTOM_MODEL_INFERENCE_LOGS_DRIVER: org.postgresql.Driver
+      CUSTOM_MODEL_INFERENCE_LOGS_DATABASE: semoss_modellogs
+      CUSTOM_MODEL_INFERENCE_LOGS_SCHEMA: public
+      CUSTOM_MODEL_INFERENCE_LOGS_USERNAME: myuser
+      CUSTOM_MODEL_INFERENCE_LOGS_PASSWORD: mypassword
+      CUSTOM_MODEL_INFERENCE_LOGS_CONNECTION_URL: jdbc:postgresql://db:5432/semoss_modellogs?currentSchema=public
       CUSTOM_LM_RDBMS_TYPE: postgres
       CUSTOM_LM_DRIVER: org.postgresql.Driver
       CUSTOM_LM_DATABASE: semoss_localmaster

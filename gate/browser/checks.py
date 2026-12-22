@@ -70,6 +70,19 @@ def api_pixel(page, expression):
     return out
 
 
+def open_sidebar(page):
+    """The sidebar exists only while open. The top bar's menu button opens it; that
+    button has no data-testid, so it is found by its accessible name."""
+    sidebar = page.get_by_test_id("sidebar")
+    button = page.get_by_role("button", name="Open sidebar")
+    expect(sidebar.or_(button).first).to_be_visible(timeout=TIMEOUT)
+    if not sidebar.is_visible():
+        # Pressed from the keyboard: moving the mouse onto it already opens the sidebar
+        # over the button, so a click never finds it stable.
+        button.press("Enter")
+    expect(sidebar).to_be_visible(timeout=TIMEOUT)
+
+
 # ------------------------------------------------------------------ checks
 
 def b_login_page(page, state):
@@ -89,14 +102,14 @@ def b_sign_in(page, state):
     page.get_by_test_id("loginPage-textField-username").fill(USER)
     page.get_by_test_id("loginPage-textField-password").fill(PASSWORD)
     page.get_by_test_id("loginPage-button-login").click()
-    expect(page.get_by_test_id("sidebar")).to_be_visible(timeout=TIMEOUT)
+    open_sidebar(page)
 
 
 def b_home(page, state):
     """The sidebar's Home button opens the home page."""
+    open_sidebar(page)
     page.get_by_test_id("sidebar-home-btn").click()
     page.wait_for_url(lambda url: url.split("#", 1)[-1] in ("/", ""), timeout=TIMEOUT)
-    expect(page.get_by_test_id("sidebar")).to_be_visible(timeout=TIMEOUT)
 
 
 def b_open_project(page, state):
@@ -151,6 +164,11 @@ def main():
                 detail = str(e) if isinstance(e, Fail) else traceback.format_exc(limit=3)
                 results.append((check.__name__, check.__doc__, time.time() - start, detail))
                 print(f"FAIL {check.__name__}: {detail}", flush=True)
+                try:
+                    text = " ".join(page.inner_text("body", timeout=5000).split())[:500]
+                    print(f"  the page was {page.url} and showed: {text}", flush=True)
+                except Exception:
+                    pass
                 try:
                     page.screenshot(path=os.path.join(SHOTS, f"{check.__name__}.png"), full_page=True)
                 except Exception:
