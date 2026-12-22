@@ -1,0 +1,258 @@
+# The factory's main run. It only reads SEMOSS/Semoss, SEMOSS/Monolith, SEMOSS/semoss-ui and
+# SEMOSS/e2e: it checks out their code, builds and starts SEMOSS on this run's runner, runs the
+# gates, and keeps every result here (job results, the run summary, artifacts, and one issue
+# in this repo while the scheduled run on dev is red). It writes nothing to any other repo.
+#
+# Runs on its own on weekdays against dev, and by hand with any refs:
+#   a branch, tag or SHA, or refs/pull/123/head to check an open PR without touching it.
+# Forks work too: set semoss_repo to kunal0137/Semoss, for example.
+#
+# Runner: GitHub's own ubuntu-latest unless the repository variable FACTORY_RUNNER names an
+# AWS CodeBuild runner project, such as codebuild-semoss-github-runner. No secrets are used.
+name: Factory run
+
+on:
+  schedule:
+    # 06:00 UTC on weekdays, 1 AM in New York, before SEMOSS/e2e's own 09:00 UTC run.
+    - cron: "0 6 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      semoss_repo: { description: Semoss repository, type: string, default: SEMOSS/Semoss }
+      semoss_ref: { description: "Semoss branch, SHA or refs/pull/N/head", type: string, default: dev }
+      monolith_repo: { description: Monolith repository, type: string, default: SEMOSS/Monolith }
+      monolith_ref: { description: "Monolith branch, SHA or refs/pull/N/head", type: string, default: dev }
+      ui_repo: { description: semoss-ui repository, type: string, default: SEMOSS/semoss-ui }
+      ui_ref: { description: "semoss-ui branch, SHA or refs/pull/N/head", type: string, default: dev }
+      browser: { description: Also run the browser smoke suite (report only), type: boolean, default: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-${{ github.event_name }}-${{ inputs.semoss_ref || 'dev' }}-${{ inputs.monolith_ref || 'dev' }}-${{ inputs.ui_ref || 'dev' }}
+  cancel-in-progress: false
+
+env:
+  SEMOSS_REPO: ${{ inputs.semoss_repo || 'SEMOSS/Semoss' }}
+  SEMOSS_REF: ${{ inputs.semoss_ref || 'dev' }}
+  MONOLITH_REPO: ${{ inputs.monolith_repo || 'SEMOSS/Monolith' }}
+  MONOLITH_REF: ${{ inputs.monolith_ref || 'dev' }}
+  UI_REPO: ${{ inputs.ui_repo || 'SEMOSS/semoss-ui' }}
+  UI_REF: ${{ inputs.ui_ref || 'dev' }}
+
+jobs:
+  # Gate 2: Semoss and Monolith build together and their unit tests pass. The product
+  # repos' own CI builds with -Dmaven.test.skip=true, so this is where those tests run.
+  stack:
+    name: stack
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.SEMOSS_REPO }}", ref: "${{ env.SEMOSS_REF }}", path: Semoss, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.MONOLITH_REPO }}", ref: "${{ env.MONOLITH_REF }}", path: Monolith, persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: maven, cache-dependency-path: "Semoss/pom.xml\nMonolith/pom.xml" }
+      - name: Build and test Semoss, then Monolith against it
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's:.*<ci.version>\(.*\)</ci.version>.*:\1:p' Monolith/pom.xml | head -1)
+          echo "Building version $version"
+          (cd Semoss && mvn -s ./settings.xml --batch-mode versions:set-property -Dproperty=ci.version -DnewVersion="$version" -DgenerateBackupPoms=false \
+            && mvn -s ./settings.xml --batch-mode clean install)
+          (cd Monolith && mvn -s ./settings.xml --batch-mode clean install -Dci.version="$version")
+      - name: Keep the test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stack-test-reports
+          path: |
+            Semoss/target/surefire-reports/
+            Monolith/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Gate 1 for semoss-ui: unit tests must pass. Biome is reported, not enforced: on
+  # Dec 21, 2026 a whole-repo check on dev found 1,099 errors.
+  ui-quality:
+    name: ui-quality
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.UI_REPO }}", ref: "${{ env.UI_REF }}", path: semoss-ui, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "26" }
+      - uses: pnpm/action-setup@v4
+        with: { version: 12.18.0 }
+      - name: Install dependencies
+        working-directory: semoss-ui
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Unit tests
+        working-directory: semoss-ui
+        run: pnpm test
+      - name: Biome (reported only)
+        if: always()
+        continue-on-error: true
+        working-directory: semoss-ui
+        run: |
+          set -o pipefail
+          pnpm exec biome check --reporter=summary 2>&1 | tail -25 | tee biome-summary.txt
+      - name: Add the Biome result to the summary
+        if: always()
+        working-directory: semoss-ui
+        run: |
+          { echo "### Biome on semoss-ui (reported only)"; echo '```'; cat biome-summary.txt 2>/dev/null || echo "not run"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # Gate 3: the product starts from this code and the API journeys pass.
+  e2e-smoke:
+    name: e2e-smoke
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 75
+    steps:
+      - name: Check out the factory
+        uses: actions/checkout@v4
+        with: { path: factory, persist-credentials: false }
+      - name: Start the stack
+        id: stack
+        uses: ./factory/gate/start-stack
+        with:
+          semoss_repo: ${{ env.SEMOSS_REPO }}
+          semoss_ref: ${{ env.SEMOSS_REF }}
+          monolith_repo: ${{ env.MONOLITH_REPO }}
+          monolith_ref: ${{ env.MONOLITH_REF }}
+      - name: Run the API journeys
+        env:
+          SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
+          E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
+          E2E_JUNIT: ${{ github.workspace }}/e2e-junit.xml
+        run: python3 factory/gate/journeys/smoke.py
+      - name: Save the server logs
+        if: always()
+        working-directory: factory/gate
+        run: docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color > "$GITHUB_WORKSPACE/stack.log" 2>&1 || true
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-smoke-reports
+          path: |
+            e2e-junit.xml
+            stack.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Stop the stack
+        if: always()
+        working-directory: factory/gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" down -v || true
+          docker image rm "$SEMOSS_E2E_IMAGE" || true
+
+  # Gate 4: SEMOSS/e2e's browser scenarios tagged @Smoke, against this code and this
+  # semoss-ui. Report only: its result never makes the run red.
+  browser-smoke:
+    name: browser-smoke
+    if: github.event_name == 'schedule' || inputs.browser
+    continue-on-error: true
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    steps:
+      - name: Check out the factory
+        uses: actions/checkout@v4
+        with: { path: factory, persist-credentials: false }
+      - name: Start the stack
+        id: stack
+        uses: ./factory/gate/start-stack
+        with:
+          semoss_repo: ${{ env.SEMOSS_REPO }}
+          semoss_ref: ${{ env.SEMOSS_REF }}
+          monolith_repo: ${{ env.MONOLITH_REPO }}
+          monolith_ref: ${{ env.MONOLITH_REF }}
+          ui_repo: ${{ env.UI_REPO }}
+          ui_ref: ${{ env.UI_REF }}
+      - name: Check out the browser suite
+        uses: actions/checkout@v4
+        with: { repository: SEMOSS/e2e, path: e2e, persist-credentials: false }
+      # A fresh server has no users, so the suite's own setup creates its accounts first,
+      # with this run's password (NATIVE_PASSWORD and ADMIN_PASSWORD, set by start-stack).
+      - name: Create the test accounts and run the smoke scenarios
+        working-directory: e2e
+        env:
+          URLS: ${{ steps.stack.outputs.url }}/
+          API_ENDPOINT: Monolith
+          FRONTEND: SemossWeb
+          headless: "true"
+        run: |
+          set -euo pipefail
+          cp ../factory/gate/browser/FactorySmokeSuite.java src/test/java/aicore/suite/
+          mvn --batch-mode -q test-compile
+          mvn --batch-mode exec:java -e -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps chromium"
+          mvn --batch-mode exec:java -Dexec.classpathScope=test -Dexec.mainClass=aicore.base.TestUsersSetup
+          mvn --batch-mode -Dtest=aicore.suite.FactorySmokeSuite test
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-smoke-reports
+          path: |
+            e2e/target/cucumber-report.html
+            e2e/target/cucumber-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Stop the stack
+        if: always()
+        working-directory: factory/gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" down -v || true
+          docker image rm "$SEMOSS_E2E_IMAGE" || true
+
+  # One table for the run, and, for the scheduled run on dev only, one open issue in this
+  # repository while it is red. Nothing is posted anywhere else.
+  report:
+    name: report
+    needs: [stack, ui-quality, e2e-smoke, browser-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Write the run summary
+        env:
+          STACK: ${{ needs.stack.result }}
+          UI: ${{ needs.ui-quality.result }}
+          E2E: ${{ needs.e2e-smoke.result }}
+          BROWSER: ${{ needs.browser-smoke.result }}
+        run: |
+          {
+            echo "## Factory run"
+            echo ""
+            echo "| What | Code | Result |"
+            echo "| --- | --- | --- |"
+            echo "| Gate 1: semoss-ui unit tests | $UI_REPO@$UI_REF | $UI |"
+            echo "| Gate 2: Semoss + Monolith build and unit tests | $SEMOSS_REPO@$SEMOSS_REF, $MONOLITH_REPO@$MONOLITH_REF | $STACK |"
+            echo "| Gate 3: API journeys on a running stack | same | $E2E |"
+            echo "| Gate 4: browser smoke (report only) | same, with $UI_REPO@$UI_REF | $BROWSER |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep one issue open here while the scheduled run is red
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RED: ${{ needs.stack.result != 'success' || needs.ui-quality.result != 'success' || needs.e2e-smoke.result != 'success' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --label factory-red --state open --json number --jq '.[0].number // empty')
+          if [ "$RED" = "true" ]; then
+            gh label create factory-red --color B60205 --description "The scheduled factory run on dev is failing" 2>/dev/null || true
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body "Still failing: $RUN_URL"
+            else
+              gh issue create --label factory-red --title "Scheduled factory run on dev is failing" \
+                --body "The scheduled run on dev failed: $RUN_URL. This issue is closed by the first green scheduled run."
+            fi
+          elif [ -n "$open" ]; then
+            gh issue close "$open" --comment "Green again: $RUN_URL"
+          fi

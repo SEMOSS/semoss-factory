@@ -1,0 +1,145 @@
+# Reusable end-to-end gate. Two jobs, two results:
+#   e2e-smoke      gate 3: the API journeys; this is the one to make required
+#   browser-smoke  gate 4: SEMOSS/e2e's browser suite; report only, never required
+# Each job builds the product from the given refs, starts it under names of its own with
+# PostgreSQL and a fake model server, and throws it away afterwards. Model calls go to the
+# fake server and no outside data source is used, so a run gives the same result every time.
+#
+# Runner: these jobs run code from the pull request, forks included, with Docker. They use
+# the org's per-run CodeBuild runners, which exist for one job and are then destroyed, never
+# a long-lived machine. The CodeBuild project needs Docker (privileged mode), which the org's
+# image builders already use, and should run with a role that can reach nothing else.
+name: SEMOSS end-to-end gate
+
+on:
+  workflow_call:
+    inputs:
+      semoss_repo: { type: string, default: SEMOSS/Semoss }
+      semoss_ref: { type: string, default: dev }
+      monolith_repo: { type: string, default: SEMOSS/Monolith }
+      monolith_ref: { type: string, default: dev }
+      ui_repo: { type: string, default: SEMOSS/semoss-ui }
+      ui_ref:
+        description: Leave empty to keep the base image's semoss-ui.
+        type: string
+        default: ""
+      browser_suite:
+        description: SEMOSS/e2e suite class for the browser-smoke job, such as FeSmokeSuite. Empty skips that job.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  VERSION_SNAPSHOT: ${{ vars.VERSION }}-SNAPSHOT
+
+jobs:
+  e2e-smoke:
+    name: e2e-smoke
+    runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 75
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@v4
+        with: { repository: SEMOSS/.github, ref: main, path: gate }
+
+      - name: Start the stack
+        id: stack
+        uses: ./gate/e2e-gate/start-stack
+        with:
+          semoss_repo: ${{ inputs.semoss_repo }}
+          semoss_ref: ${{ inputs.semoss_ref }}
+          monolith_repo: ${{ inputs.monolith_repo }}
+          monolith_ref: ${{ inputs.monolith_ref }}
+          ui_repo: ${{ inputs.ui_repo }}
+          ui_ref: ${{ inputs.ui_ref }}
+
+      - name: Run the API journeys
+        env:
+          SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
+          E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
+          E2E_JUNIT: ${{ github.workspace }}/e2e-junit.xml
+        run: python3 gate/e2e-gate/journeys/smoke.py
+
+      - name: Save the server logs
+        if: always()
+        working-directory: gate/e2e-gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" logs --no-color > "$GITHUB_WORKSPACE/stack.log" 2>&1 || true
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-smoke-reports
+          path: |
+            e2e-junit.xml
+            stack.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop the stack
+        if: always()
+        working-directory: gate/e2e-gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" down -v || true
+          docker image rm "$SEMOSS_E2E_IMAGE" || true
+
+  browser-smoke:
+    name: browser-smoke
+    if: inputs.browser_suite != ''
+    runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 90
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@v4
+        with: { repository: SEMOSS/.github, ref: main, path: gate }
+
+      - name: Start the stack
+        id: stack
+        uses: ./gate/e2e-gate/start-stack
+        with:
+          semoss_repo: ${{ inputs.semoss_repo }}
+          semoss_ref: ${{ inputs.semoss_ref }}
+          monolith_repo: ${{ inputs.monolith_repo }}
+          monolith_ref: ${{ inputs.monolith_ref }}
+          ui_repo: ${{ inputs.ui_repo }}
+          ui_ref: ${{ inputs.ui_ref }}
+
+      - name: Check out the browser suite
+        uses: actions/checkout@v4
+        with: { repository: SEMOSS/e2e, path: e2e }
+
+      # A fresh server has no users, so the suite's own setup creates its accounts first,
+      # with this run's password (NATIVE_PASSWORD and ADMIN_PASSWORD, set by start-stack).
+      - name: Create the test accounts and run the suite
+        working-directory: e2e
+        env:
+          URLS: ${{ steps.stack.outputs.url }}/
+          API_ENDPOINT: Monolith
+          FRONTEND: SemossWeb
+          headless: "true"
+          SUITE: ${{ inputs.browser_suite }}
+        run: |
+          set -euo pipefail
+          mvn --batch-mode -q test-compile
+          mvn --batch-mode exec:java -e -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps chromium"
+          mvn --batch-mode exec:java -Dexec.classpathScope=test -Dexec.mainClass=aicore.base.TestUsersSetup
+          mvn --batch-mode -Dtest="aicore.suite.${SUITE}" test
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-smoke-reports
+          path: e2e/target/cucumber-report.html
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop the stack
+        if: always()
+        working-directory: gate/e2e-gate
+        run: |
+          docker compose -f compose.e2e.yml -p "$E2E_PROJECT" down -v || true
+          docker image rm "$SEMOSS_E2E_IMAGE" || true

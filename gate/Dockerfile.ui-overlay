@@ -1,0 +1,8 @@
+# Puts this run's semoss-ui build into the image in place of the base image's copy.
+# Used only when the e2e gate is given a semoss-ui ref.
+ARG BASE=local-monolith
+FROM ${BASE}
+USER root
+RUN rm -rf $TOMCAT_HOME/webapps/SemossWeb
+COPY --chown=default:root semoss-ui-dist/ $TOMCAT_HOME/webapps/SemossWeb/
+USER 1001

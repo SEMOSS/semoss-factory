@@ -1,0 +1,37 @@
+# Checks the factory itself on every change to this repo: lints the workflows, then runs
+# the API journeys against the stand-in server and makes sure a planted failure is caught.
+# It builds no SEMOSS code and reads no other repository.
+name: Factory self-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Lint the workflows
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+      - name: Check the compose files
+        run: |
+          docker compose -f gate/compose.e2e.yml config -q
+          E2E_PASSWORD=x docker compose -f gate/compose.selftest.yml config -q
+      - name: Journeys pass against the stand-in server
+        run: bash gate/selftest.sh
+      - name: A failing step fails the journeys
+        run: |
+          if STUB_FAIL_PIXEL=CreateProject bash gate/selftest.sh; then
+            echo "::error::The planted failure was not caught"; exit 1
+          fi

@@ -1,0 +1,86 @@
+# The SEMOSS stack for the end-to-end gate: the image built from this run's Semoss,
+# Monolith and semoss-ui, PostgreSQL for the system databases, and a fake model server.
+# Based on Semoss/docker-compose-examples/semoss-with-postgres.yml and
+# Monolith/local-docker-testing. Nothing here reaches a real model provider or an
+# outside data source, so a run gives the same answer every time.
+name: ${E2E_PROJECT:-semoss-e2e}
+
+services:
+  semoss:
+    image: ${SEMOSS_E2E_IMAGE:-semoss-e2e:local}
+    user: "1001:1001"
+    # No fixed host port: Docker picks a free one, and the gate reads it with
+    # `docker compose port`, so two runs on one machine never clash.
+    ports:
+      - "8080"
+    environment:
+      SETSOCIAL: "true"
+      ENABLE_NATIVE: "true"
+      ENABLE_NATIVE_REGISTRATION: "true"
+      ENABLE_NATIVE_ACCESS_KEY_ALLOWED: "true"
+      OPTIONAL_COOKIES: "false"
+      FE_ROUTE: /Monolith
+      SMSS_PYTHONHOME: /usr/lib/python/semossvenv
+      R_ON: "false"
+      CHROOT_ENABLE: "true"
+      CHROOT_DIR: /opt/chroot
+      CHROOT_SYMLINK_PATHS: /usr/lib/python
+      FAKECHROOT_EXCLUDE_PATH: /dev
+      # Scheduled jobs off, so nothing runs on its own during a test. This assumes the
+      # image passes SCHEDULER_FORCE_DISABLE through to RDF_Map.prop like its other keys.
+      SCHEDULER_FORCE_DISABLE: "true"
+      CUSTOM_LM_RDBMS_TYPE: postgres
+      CUSTOM_LM_DRIVER: org.postgresql.Driver
+      CUSTOM_LM_DATABASE: semoss_localmaster
+      CUSTOM_LM_SCHEMA: public
+      CUSTOM_LM_USERNAME: myuser
+      CUSTOM_LM_PASSWORD: mypassword
+      CUSTOM_LM_CONNECTION_URL: jdbc:postgresql://db:5432/semoss_localmaster?currentSchema=public
+      CUSTOM_SECURITY_RDBMS_TYPE: postgres
+      CUSTOM_SECURITY_DRIVER: org.postgresql.Driver
+      CUSTOM_SECURITY_DATABASE: semoss_security
+      CUSTOM_SECURITY_SCHEMA: public
+      CUSTOM_SECURITY_USERNAME: myuser
+      CUSTOM_SECURITY_PASSWORD: mypassword
+      CUSTOM_SECURITY_CONNECTION_URL: jdbc:postgresql://db:5432/semoss_security?currentSchema=public
+      CUSTOM_SCHEDULER_RDBMS_TYPE: postgres
+      CUSTOM_SCHEDULER_DRIVER: org.postgresql.Driver
+      CUSTOM_SCHEDULER_DATABASE: semoss_scheduler
+      CUSTOM_SCHEDULER_SCHEMA: public
+      CUSTOM_SCHEDULER_USERNAME: myuser
+      CUSTOM_SCHEDULER_PASSWORD: mypassword
+      CUSTOM_SCHEDULER_CONNECTION_URL: jdbc:postgresql://db:5432/semoss_scheduler?currentSchema=public
+      CUSTOM_THEMES_RDBMS_TYPE: postgres
+      CUSTOM_THEMES_DRIVER: org.postgresql.Driver
+      CUSTOM_THEMES_DATABASE: semoss_themes
+      CUSTOM_THEMES_SCHEMA: public
+      CUSTOM_THEMES_USERNAME: myuser
+      CUSTOM_THEMES_PASSWORD: mypassword
+      CUSTOM_THEMES_CONNECTION_URL: jdbc:postgresql://db:5432/semoss_themes?currentSchema=public
+    command: /bin/bash -c "runCS.sh"
+    depends_on:
+      db:
+        condition: service_healthy
+      fake-llm:
+        condition: service_started
+
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: myuser
+      POSTGRES_PASSWORD: mypassword
+      POSTGRES_DB: myuser
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U myuser"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  fake-llm:
+    build:
+      context: .
+      dockerfile: Dockerfile.fake-llm
+    environment:
+      PORT: "8000"

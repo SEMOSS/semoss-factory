@@ -1,0 +1,78 @@
+name: Agent trial task
+description: A task for the factory trial. An agent works on it in a fork and stops at a draft PR inside that fork.
+labels: ["agent-ready"]
+body:
+- type: markdown
+  attributes:
+    value: |
+      Trial stage: agents never open a PR against SEMOSS/Semoss, SEMOSS/Monolith or
+      SEMOSS/semoss-ui. They work in the fork named below, open a draft PR inside that fork,
+      and the factory checks the draft's branch with a manual run. See FACTORY.md, section 5.
+      Write this so someone who has never seen the code can finish it. An agent picks it up
+      only after a person adds the `agent-ready` label and the acceptance criteria are filled in.
+- type: textarea
+  attributes:
+    label: Goal
+    description: What should be true when this is done, in one or two sentences.
+  validations:
+    required: true
+- type: input
+  attributes:
+    label: Fork to work in
+    description: The fork the agent pushes to and opens its draft PR in, such as kunal0137/Semoss. Never a SEMOSS repository.
+  validations:
+    required: true
+- type: dropdown
+  attributes:
+    label: Repositories
+    description: Every repository the change is expected to touch.
+    multiple: true
+    options:
+      - Semoss
+      - monolith
+      - semoss-ui
+      - SEMOSS-deployment
+      - docs
+      - Other (name it below)
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Acceptance criteria
+    description: Checkable statements. Each one should be provable by a test, a command or a screenshot.
+    placeholder: |
+      - [ ] ...
+      - [ ] ...
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: How to verify
+    description: The exact commands or steps that show the change works, and the result to expect.
+    placeholder: |
+      mvn -s ./settings.xml test -Dtest=...
+      pnpm --filter @semoss/client test
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Relevant code and context
+    description: Files, reactors, packages, earlier PRs or decisions the worker should read first.
+  validations:
+    required: false
+- type: textarea
+  attributes:
+    label: Out of scope
+    description: What must not change in this task.
+  validations:
+    required: false
+- type: dropdown
+  attributes:
+    label: Risk
+    description: High means security, auth, permissions, data migration or anything that is hard to undo.
+    options:
+      - Low
+      - Medium
+      - High
+  validations:
+    required: true

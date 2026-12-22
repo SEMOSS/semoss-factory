@@ -1,0 +1,21 @@
+{
+  "name": "dev and main: stack check required",
+  "target": "branch",
+  "enforcement": "disabled",
+  "conditions": {
+    "ref_name": { "include": ["refs/heads/dev", "refs/heads/main"], "exclude": [] },
+    "repository_name": { "include": ["Semoss", "Monolith"], "exclude": [], "protected": true }
+  },
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [
+          { "context": "stack / build-and-test" }
+        ]
+      }
+    }
+  ],
+  "bypass_actors": []
+}

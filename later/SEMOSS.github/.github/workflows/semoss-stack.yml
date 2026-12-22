@@ -1,0 +1,90 @@
+# Reusable check: build and test Semoss, then build and test Monolith against that exact Semoss.
+# Called from Semoss and monolith pull requests, so a change in one repo that breaks the other
+# fails on its own PR instead of on dev later (Nov 12, 2026: Semoss #3303 and monolith #475).
+name: SEMOSS stack build and test
+
+on:
+  workflow_call:
+    inputs:
+      semoss_repo:
+        description: Repository to take Semoss from (owner/name). A fork's name for fork PRs.
+        type: string
+        default: SEMOSS/Semoss
+      semoss_ref:
+        description: Branch, tag or commit of Semoss to build.
+        type: string
+        default: dev
+      monolith_repo:
+        description: Repository to take Monolith from (owner/name).
+        type: string
+        default: SEMOSS/monolith
+      monolith_ref:
+        description: Branch, tag or commit of Monolith to build.
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: build-and-test
+    runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 120
+    container:
+      image: public.ecr.aws/docker/library/maven:3.9.9-amazoncorretto-21-debian
+    env:
+      SNAPSHOT_VERSION: ${{ vars.VERSION }}-SNAPSHOT
+    steps:
+      - name: Check that the version variable is set
+        env:
+          VERSION: ${{ vars.VERSION }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            echo "::error::vars.VERSION is not set for the calling repository or the org"
+            exit 1
+          fi
+
+      - name: Install system packages
+        run: |
+          apt-get --allow-releaseinfo-change update -y
+          apt-get install -y openjfx
+
+      - name: Check out Semoss
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.semoss_repo }}
+          ref: ${{ inputs.semoss_ref }}
+          path: semoss
+
+      - name: Check out Monolith
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.monolith_repo }}
+          ref: ${{ inputs.monolith_ref }}
+          path: monolith
+
+      # One local Maven repository for both builds, so Monolith resolves the Semoss jar built here.
+      - name: Build and test Semoss
+        working-directory: semoss
+        run: |
+          export MAVEN_OPTS="-Dmaven.repo.local=$GITHUB_WORKSPACE/.m2/repository -Djava.awt.headless=true"
+          mvn -s ./settings.xml --batch-mode versions:set-property -Dproperty=ci.version -DnewVersion="$SNAPSHOT_VERSION" -DgenerateBackupPoms=false
+          mvn -s ./settings.xml --batch-mode clean install
+
+      - name: Build and test Monolith against this Semoss
+        working-directory: monolith
+        run: |
+          export MAVEN_OPTS="-Dmaven.repo.local=$GITHUB_WORKSPACE/.m2/repository -Djava.awt.headless=true"
+          mvn -s ./settings.xml --batch-mode clean install -Dci.version="$SNAPSHOT_VERSION"
+
+      - name: Keep the test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stack-test-reports
+          path: |
+            semoss/target/surefire-reports
+            monolith/target/surefire-reports
+          if-no-files-found: ignore
+          retention-days: 14

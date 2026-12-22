@@ -1,0 +1,59 @@
+# Lint and unit tests for semoss-ui. The existing CI workflow builds the packages but runs
+# neither Biome nor `pnpm test`, so the repo's test files never run on a PR.
+# Biome runs on the files a PR changes, like the lefthook pre-commit hook: on Dec 21, 2026 a
+# whole-repo `biome check` on dev reported 1,099 errors, so a whole-repo gate would start red.
+# Start this as a non-required check, fix what the tests find, then make it required.
+name: Quality
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: quality
+    runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 45
+    container:
+      image: public.ecr.aws/docker/library/node:26-bookworm
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Lint and format the changed files (Biome)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git diff --name-only --diff-filter=ACMR -z "$BASE_SHA"...HEAD \
+            | xargs -0 -r pnpm exec biome check --no-errors-on-unmatched --files-ignore-unknown=true
+
+      - name: Unit tests
+        run: pnpm test
+
+  e2e:
+    needs: quality
+    uses: SEMOSS/.github/.github/workflows/semoss-e2e.yml@main
+    with:
+      ui_repo: ${{ github.event.pull_request.head.repo.full_name }}
+      ui_ref: ${{ github.event.pull_request.head.sha }}
+      semoss_ref: ${{ github.event.pull_request.base.ref }}
+      monolith_ref: ${{ github.event.pull_request.base.ref }}
+      browser_suite: FeSmokeSuite

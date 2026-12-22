@@ -1,0 +1,33 @@
+# Runs smoke.py against stub_monolith.py and the fake model server, to test the gate's
+# own runner, networking and reports without SEMOSS. It proves nothing about SEMOSS.
+name: ${E2E_PROJECT:-semoss-e2e-selftest}
+
+services:
+  fake-llm:
+    build:
+      context: .
+      dockerfile: Dockerfile.fake-llm
+
+  monolith-stub:
+    image: python:3.13-slim
+    volumes:
+      - ./journeys:/journeys:ro
+    environment:
+      FAKE_LLM_URL: http://fake-llm:8000/v1
+      STUB_FAIL_PIXEL: ${STUB_FAIL_PIXEL:-}
+    command: ["python", "/journeys/stub_monolith.py"]
+    depends_on: [fake-llm]
+
+  journeys:
+    image: python:3.13-slim
+    volumes:
+      - ./journeys:/journeys:ro
+      - ${E2E_OUT:-./out}:/out
+    environment:
+      SEMOSS_URL: http://monolith-stub:8080/Monolith
+      E2E_PASSWORD: ${E2E_PASSWORD:?set E2E_PASSWORD, as selftest.sh does}
+      E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
+      E2E_READY_TIMEOUT: "60"
+      E2E_JUNIT: /out/e2e-junit.xml
+    command: ["python", "-I", "/journeys/smoke.py"]
+    depends_on: [monolith-stub]

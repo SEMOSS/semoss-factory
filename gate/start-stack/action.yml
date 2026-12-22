@@ -1,0 +1,114 @@
+name: Start the SEMOSS e2e stack
+description: >-
+  Builds Semoss and Monolith from the given refs (and semoss-ui if a ref is given), builds
+  the product image, starts it with PostgreSQL and the fake model server under a name of
+  its own, waits until it reports ready, and makes a fresh test password for this run.
+inputs:
+  semoss_repo: { required: true, description: "Semoss repository, such as SEMOSS/Semoss or a fork" }
+  semoss_ref: { required: true, description: "Branch, tag, SHA, or refs/pull/N/head for an open PR" }
+  monolith_repo: { required: true, description: Monolith repository }
+  monolith_ref: { required: true, description: Monolith ref }
+  ui_repo: { required: false, default: SEMOSS/semoss-ui, description: semoss-ui repository }
+  ui_ref: { required: false, default: "", description: semoss-ui ref; empty keeps the base image's }
+outputs:
+  url:
+    description: Base URL of the running server, such as http://localhost:49153
+    value: ${{ steps.up.outputs.url }}
+runs:
+  using: composite
+  steps:
+    # A password made for this run only. The stack is new and thrown away, so no stored
+    # secret is needed, and pull requests from forks, which get no secrets, still run.
+    - name: Make this run's test password and names
+      shell: bash
+      run: |
+        set -euo pipefail
+        pw="E2e!$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')9a"
+        echo "::add-mask::$pw"
+        {
+          echo "E2E_PASSWORD=$pw"
+          # SEMOSS/e2e reads these for the accounts it creates on a fresh server.
+          echo "NATIVE_PASSWORD=$pw"
+          echo "ADMIN_PASSWORD=$pw"
+          echo "E2E_PROJECT=e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          echo "SEMOSS_E2E_IMAGE=semoss-e2e:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+        } >> "$GITHUB_ENV"
+
+    # GitHub's own runners start with about 14 GB free; the product image needs more.
+    # Removing tools this job never uses frees well over 20 GB. Skipped on other runners.
+    - name: Free disk space on GitHub-hosted runners
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        df -h / | tail -1
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+        sudo docker image prune -af > /dev/null || true
+        df -h / | tail -1
+
+    - uses: actions/checkout@v4
+      with: { repository: "${{ inputs.semoss_repo }}", ref: "${{ inputs.semoss_ref }}", path: Semoss, persist-credentials: false }
+    - uses: actions/checkout@v4
+      with: { repository: "${{ inputs.monolith_repo }}", ref: "${{ inputs.monolith_ref }}", path: Monolith, persist-credentials: false }
+    - uses: actions/setup-java@v4
+      with: { distribution: temurin, java-version: "21", cache: maven, cache-dependency-path: "Semoss/pom.xml\nMonolith/pom.xml" }
+
+    # Unit tests run in the stack job; this only needs the jars. The version comes from
+    # Monolith's own pom (ci.version), so no repository variable is needed, and Semoss is
+    # built with that same version so the two always match.
+    - name: Build Semoss and Monolith
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=$(sed -n 's:.*<ci.version>\(.*\)</ci.version>.*:\1:p' Monolith/pom.xml | head -1)
+        echo "Building version $version"
+        (cd Semoss && mvn -s ./settings.xml --batch-mode versions:set-property -Dproperty=ci.version -DnewVersion="$version" -DgenerateBackupPoms=false \
+          && mvn -s ./settings.xml --batch-mode clean install -DskipTests)
+        (cd Monolith && mvn -s ./settings.xml --batch-mode clean install -DskipTests -Dci.version="$version")
+
+    - name: Build the image from this run's code
+      shell: bash
+      working-directory: Monolith
+      run: |
+        set -euo pipefail
+        rm -rf target/docker-js target/docker-py target/docker-artifacts
+        cp -R ../Semoss/js target/docker-js && rm -rf target/docker-js/node_env/node_modules
+        mkdir -p target/docker-py target/docker-artifacts
+        tar -C ../Semoss/py --exclude='./testing' --exclude='./install_config/.venv' --exclude='__pycache__' -cf - . | tar -C target/docker-py -xf -
+        docker build -f local-docker-testing/Dockerfile -t "$SEMOSS_E2E_IMAGE" .
+
+    - uses: actions/checkout@v4
+      if: inputs.ui_ref != ''
+      with: { repository: "${{ inputs.ui_repo }}", ref: "${{ inputs.ui_ref }}", path: semoss-ui, persist-credentials: false }
+    - uses: actions/setup-node@v4
+      if: inputs.ui_ref != ''
+      with: { node-version: "26" }
+    - uses: pnpm/action-setup@v4
+      if: inputs.ui_ref != ''
+      with: { version: 12.18.0 }
+    - name: Build semoss-ui into the image
+      if: inputs.ui_ref != ''
+      shell: bash
+      env:
+        GATE_DIR: ${{ github.action_path }}/..
+      run: |
+        set -euo pipefail
+        (cd semoss-ui && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
+        rm -rf "$GATE_DIR/semoss-ui-dist" && mkdir -p "$GATE_DIR/semoss-ui-dist"
+        tar -C semoss-ui --exclude='./node_modules' --exclude='*/node_modules' --exclude='./.git' -cf - . | tar -C "$GATE_DIR/semoss-ui-dist" -xf -
+        docker build -f "$GATE_DIR/Dockerfile.ui-overlay" --build-arg BASE="$SEMOSS_E2E_IMAGE" -t "$SEMOSS_E2E_IMAGE" "$GATE_DIR"
+
+    - name: Start the stack and wait until it is ready
+      id: up
+      shell: bash
+      working-directory: ${{ github.action_path }}/..
+      run: |
+        set -euo pipefail
+        docker compose -f compose.e2e.yml -p "$E2E_PROJECT" up -d --build
+        port=$(docker compose -f compose.e2e.yml -p "$E2E_PROJECT" port semoss 8080 | sed 's/.*://')
+        echo "url=http://localhost:${port}" >> "$GITHUB_OUTPUT"
+        for _ in $(seq 1 120); do
+          if curl -fsS "http://localhost:${port}/Monolith/health/ready" > /dev/null; then exit 0; fi
+          sleep 5
+        done
+        echo "::error::The server did not report ready within 10 minutes"
+        exit 1

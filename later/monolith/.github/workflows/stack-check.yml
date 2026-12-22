@@ -1,0 +1,30 @@
+# Runs the org's stack check on every Monolith pull request: this PR's Monolith built against
+# Semoss's matching branch, both test suites included.
+name: Stack check
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stack-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stack:
+    uses: SEMOSS/.github/.github/workflows/semoss-stack.yml@main
+    with:
+      semoss_ref: ${{ github.event.pull_request.base.ref }}
+      monolith_repo: ${{ github.event.pull_request.head.repo.full_name }}
+      monolith_ref: ${{ github.event.pull_request.head.sha }}
+
+  e2e:
+    needs: stack
+    uses: SEMOSS/.github/.github/workflows/semoss-e2e.yml@main
+    with:
+      semoss_ref: ${{ github.event.pull_request.base.ref }}
+      monolith_repo: ${{ github.event.pull_request.head.repo.full_name }}
+      monolith_ref: ${{ github.event.pull_request.head.sha }}

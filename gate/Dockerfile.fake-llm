@@ -1,0 +1,4 @@
+FROM python:3.13-slim
+COPY fake-llm/server.py /app/server.py
+EXPOSE 8000
+CMD ["python", "/app/server.py"]

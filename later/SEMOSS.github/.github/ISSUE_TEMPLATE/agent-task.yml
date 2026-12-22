@@ -1,0 +1,71 @@
+name: Agent-ready Task
+description: A vetted task written so a person or a coding agent can finish it from this issue alone.
+labels: ["agent-ready"]
+type: task
+projects: ["SEMOSS/39"]
+body:
+- type: markdown
+  attributes:
+    value: |
+      Write this so someone who has never seen the code can finish it. An agent picks it up
+      only after a maintainer adds the `agent-ready` label and the acceptance criteria are filled in.
+- type: textarea
+  attributes:
+    label: Goal
+    description: What should be true when this is done, in one or two sentences.
+  validations:
+    required: true
+- type: dropdown
+  attributes:
+    label: Repositories
+    description: Every repository the change is expected to touch.
+    multiple: true
+    options:
+      - Semoss
+      - monolith
+      - semoss-ui
+      - SEMOSS-deployment
+      - docs
+      - Other (name it below)
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Acceptance criteria
+    description: Checkable statements. Each one should be provable by a test, a command or a screenshot.
+    placeholder: |
+      - [ ] ...
+      - [ ] ...
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: How to verify
+    description: The exact commands or steps that show the change works, and the result to expect.
+    placeholder: |
+      mvn -s ./settings.xml test -Dtest=...
+      pnpm --filter @semoss/client test
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Relevant code and context
+    description: Files, reactors, packages, earlier PRs or decisions the worker should read first.
+  validations:
+    required: false
+- type: textarea
+  attributes:
+    label: Out of scope
+    description: What must not change in this task.
+  validations:
+    required: false
+- type: dropdown
+  attributes:
+    label: Risk
+    description: High means security, auth, permissions, data migration or anything that is hard to undo.
+    options:
+      - Low
+      - Medium
+      - High
+  validations:
+    required: true
