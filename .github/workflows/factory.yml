@@ -5,7 +5,7 @@
 #
 # Runs on its own on weekdays against dev, and by hand with any refs:
 #   a branch, tag or SHA, or refs/pull/123/head to check an open PR without touching it.
-# Forks work too: set semoss_repo to kunal0137/Semoss, for example.
+# Forks work too: set semoss_repo to example/Semoss, for example.
 #
 # Runner: GitHub's own ubuntu-latest unless the repository variable FACTORY_RUNNER names an
 # AWS CodeBuild runner project, such as codebuild-semoss-github-runner. No secrets are used.

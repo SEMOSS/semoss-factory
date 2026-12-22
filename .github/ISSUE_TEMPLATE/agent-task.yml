@@ -19,7 +19,7 @@ body:
 - type: input
   attributes:
     label: Fork to work in
-    description: The fork the agent pushes to and opens its draft PR in, such as kunal0137/Semoss. Never a SEMOSS repository.
+    description: The fork the agent pushes to and opens its draft PR in, such as example/Semoss. Never a SEMOSS repository.
   validations:
     required: true
 - type: dropdown

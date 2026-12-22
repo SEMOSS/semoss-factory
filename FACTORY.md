@@ -100,7 +100,7 @@ always marks a PR ready for review and merges it.
   issues, push fixes to their own draft PRs, and comment on PRs.
 - **Agents never:** mark a PR ready for review, approve or merge, push to `dev` or `main`,
   change workflows, rulesets or secrets, or deploy.
-- **In the trial:** agents work only in a fork (such as `kunal0137/Semoss`), from an
+- **In the trial:** agents work only in a fork (such as `example/Semoss`), from an
   issue in this repository made with the Agent trial task template. They open their draft PR
   inside that fork, with the fork's own branch as its base, never against a SEMOSS repository.
   The factory then checks the draft by a manual run with `semoss_repo` set to the fork and

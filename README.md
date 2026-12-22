@@ -29,7 +29,7 @@ Actions, **Factory run**, **Run workflow**, then set any of the refs:
 
 - a branch, tag or commit, such as `dev` or `3f2c1a9`
 - an open PR as `refs/pull/123/head`, which reads the PR and changes nothing on it
-- a fork, by setting the repository too, such as `kunal0137/Semoss`
+- a fork, by setting the repository too, such as `example/Semoss`
 
 ## Where it runs
 
