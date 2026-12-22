@@ -15,9 +15,12 @@ services:
     environment:
       FAKE_LLM_URL: http://fake-llm:8000/v1
       STUB_FAIL_PIXEL: ${STUB_FAIL_PIXEL:-}
+      # STUB_LEAK=outsider-reads or reader-can-share plants a permission leak that the
+      # access journeys must catch.
+      STUB_LEAK: ${STUB_LEAK:-}
       # The same first-admin setting as compose.e2e.yml. Run with STUB_INITIAL_ADMIN= (empty)
       # to check that the journeys fail the way they did on Dec 22 without it.
-      SMSS_INITIAL_ADMIN: ${STUB_INITIAL_ADMIN-factory-initial-admin}
+      SMSS_INITIAL_ADMIN: ${STUB_INITIAL_ADMIN-e2e-admin}
     command: ["python", "/journeys/stub_monolith.py"]
     depends_on: [fake-llm]
 
@@ -32,5 +35,7 @@ services:
       E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
       E2E_READY_TIMEOUT: "60"
       E2E_JUNIT: /out/e2e-junit.xml
-    command: ["python", "-I", "/journeys/smoke.py"]
+      ACCESS_JUNIT: /out/access-junit.xml
+    # The API journeys, then the access journeys; the run fails if either does.
+    command: ["sh", "-c", "python -I /journeys/smoke.py; a=$$?; python -I /journeys/access.py; b=$$?; exit $$((a | b))"]
     depends_on: [monolith-stub]

@@ -40,3 +40,10 @@ jobs:
           if STUB_INITIAL_ADMIN='' bash gate/selftest.sh; then
             echo "::error::The missing first admin was not caught"; exit 1
           fi
+      - name: A planted permission leak fails the access journeys
+        run: |
+          for leak in outsider-reads reader-can-share; do
+            if STUB_LEAK=$leak bash gate/selftest.sh; then
+              echo "::error::The planted leak $leak was not caught"; exit 1
+            fi
+          done

@@ -147,6 +147,15 @@ jobs:
           E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
           E2E_JUNIT: ${{ github.workspace }}/e2e-junit.xml
         run: python3 factory/gate/journeys/smoke.py
+      # The starter set of people, teams and shared things, then who can use what.
+      # It runs even when an API journey failed, since it signs in on its own.
+      - name: Run the access journeys
+        if: always() && steps.stack.outcome == 'success'
+        env:
+          SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
+          E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
+          ACCESS_JUNIT: ${{ github.workspace }}/access-junit.xml
+        run: python3 factory/gate/journeys/access.py
       - name: Show the server's state in this log
         if: failure()
         working-directory: factory/gate
@@ -169,6 +178,7 @@ jobs:
           name: e2e-smoke-reports
           path: |
             e2e-junit.xml
+            access-junit.xml
             stack.log
           if-no-files-found: ignore
           retention-days: 14
