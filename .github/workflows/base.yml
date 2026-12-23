@@ -1,0 +1,194 @@
+# Makes the next version of the standard base database that live copies start from. It starts
+# SEMOSS on an empty database, builds the starter set, saves the database and the files that
+# belong to it as one image, then starts SEMOSS again from that image and checks it. Only a
+# base that passes is stored, and only when a person ticks store.
+#
+# Everything in a base is made up: 5 people, 2 teams, a project, a model that points at the
+# fake model server, and a file store. No password in it works.
+name: Base database
+
+on:
+  workflow_dispatch:
+    inputs:
+      semoss_ref: { description: Semoss branch or commit, type: string, default: dev }
+      monolith_ref: { description: Monolith branch or commit, type: string, default: dev }
+      ui_ref: { description: semoss-ui branch or commit, type: string, default: dev }
+      store: { description: "Store it as the next version. In a public registry anyone can download it", type: boolean, default: false }
+
+permissions:
+  contents: read
+
+concurrency: { group: base-database, cancel-in-progress: false }
+
+env:
+  # The product's own repositories only: a base is what everyone else starts from.
+  SEMOSS_REPO: SEMOSS/Semoss
+  SEMOSS_REF: ${{ inputs.semoss_ref }}
+  MONOLITH_REPO: SEMOSS/Monolith
+  MONOLITH_REF: ${{ inputs.monolith_ref }}
+  UI_REPO: SEMOSS/semoss-ui
+  UI_REF: ${{ inputs.ui_ref }}
+  BASE_IMAGE: ${{ vars.FACTORY_BASE_IMAGE || 'quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest' }}
+  REGISTRY: ${{ vars.FACTORY_REGISTRY || format('ghcr.io/{0}', github.repository) }}
+  IMAGE: semoss-e2e:run-${{ github.run_id }}-${{ github.run_attempt }}
+  BASE_VERSION_IMAGE: semoss-base:run-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      semoss_sha: ${{ steps.plan.outputs.semoss_sha }}
+      monolith_sha: ${{ steps.plan.outputs.monolith_sha }}
+      ui_sha: ${{ steps.plan.outputs.ui_sha }}
+      base: ${{ steps.plan.outputs.base }}
+      postgres: ${{ steps.plan.outputs.postgres }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Find the commits, the images and the next version
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target="${REGISTRY,,}/semoss-base"
+          echo "$GH_TOKEN" | docker login "${target%%/*}" -u "$GITHUB_ACTOR" --password-stdin
+          semoss=$(python3 gate/image/image.py resolve "$SEMOSS_REPO" "$SEMOSS_REF")
+          monolith=$(python3 gate/image/image.py resolve "$MONOLITH_REPO" "$MONOLITH_REF")
+          ui=$(python3 gate/image/image.py resolve "$UI_REPO" "$UI_REF")
+          base=$(python3 gate/image/image.py pin "$BASE_IMAGE")
+          postgres=$(python3 gate/image/image.py pin docker.io/library/postgres:18)
+          version=$(python3 gate/base/pack.py next-version "$target")
+          {
+            echo "semoss_sha=$semoss"
+            echo "monolith_sha=$monolith"
+            echo "ui_sha=$ui"
+            echo "base=$base"
+            echo "postgres=$postgres"
+            echo "version=$version"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  make:
+    name: make
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      image: ${{ env.BASE_VERSION_IMAGE }}
+      artifact: base-${{ github.run_attempt }}
+      sha256: ${{ steps.save.outputs.sha256 }}
+    env:
+      SEMOSS_SHA: ${{ needs.plan.outputs.semoss_sha }}
+      MONOLITH_SHA: ${{ needs.plan.outputs.monolith_sha }}
+      UI_SHA: ${{ needs.plan.outputs.ui_sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: factory, persist-credentials: false }
+      - name: Build the image
+        id: build
+        uses: ./factory/gate/build-image
+        with:
+          semoss_repo: ${{ env.SEMOSS_REPO }}
+          semoss_sha: ${{ needs.plan.outputs.semoss_sha }}
+          monolith_repo: ${{ env.MONOLITH_REPO }}
+          monolith_sha: ${{ needs.plan.outputs.monolith_sha }}
+          ui_repo: ${{ env.UI_REPO }}
+          ui_sha: ${{ needs.plan.outputs.ui_sha }}
+          base: ${{ needs.plan.outputs.base }}
+          image: ${{ env.IMAGE }}
+          file: ${{ github.workspace }}/image.tar.zst
+      - name: Start SEMOSS on an empty database
+        id: stack
+        uses: ./factory/gate/start-stack
+        with:
+          file: ${{ github.workspace }}/image.tar.zst
+          sha256: ${{ steps.build.outputs.sha256 }}
+          image: ${{ env.IMAGE }}
+      - name: Build the starter set
+        env:
+          SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
+          E2E_MODEL_ENDPOINT: http://fake-llm:8000/v1
+        run: python3 factory/gate/base/seed.py make "$RUNNER_TEMP/ids.json"
+      - name: Save the database and its files as one image
+        working-directory: factory/gate
+        env:
+          POSTGRES: ${{ needs.plan.outputs.postgres }}
+        run: |
+          set -euo pipefail
+          dc() { docker compose -f compose.e2e.yml -p "$E2E_PROJECT" "$@"; }
+          python3 base/pack.py pack "$(dc ps -aq semoss)" "$(dc ps -q db)" "$RUNNER_TEMP/ids.json" "$VERSION" "$RUNNER_TEMP/base"
+          docker build --provenance=false --build-arg POSTGRES="$POSTGRES" --build-arg VERSION="$VERSION" -t "$BASE_VERSION_IMAGE" "$RUNNER_TEMP/base"
+          dc down -v
+      - name: Start SEMOSS from the base and check it
+        working-directory: factory/gate
+        run: |
+          set -euo pipefail
+          E2E_PASSWORD="Base!$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')9a"
+          echo "::add-mask::$E2E_PASSWORD"
+          export E2E_PASSWORD
+          settings=$(python3 base/pack.py password "$E2E_PASSWORD")
+          COPY_PASSWORD_SALT=$(sed -n 's/^COPY_PASSWORD_SALT=//p' <<< "$settings")
+          COPY_PASSWORD_HASH=$(sed -n 's/^COPY_PASSWORD_HASH=//p' <<< "$settings")
+          export COPY_PASSWORD_SALT COPY_PASSWORD_HASH
+          echo "CHECK_PROJECT=$E2E_PROJECT-check" >> "$GITHUB_ENV"
+          dc() { docker compose -f compose.e2e.yml -f compose.base.yml -p "$E2E_PROJECT-check" "$@"; }
+          trap 'dc logs --no-color > "$GITHUB_WORKSPACE/base-stack.log" 2>&1 || true' EXIT
+          dc up -d --build
+          port=$(dc port semoss 8080 | sed 's/.*://')
+          SEMOSS_URL="http://localhost:$port/Monolith" python3 base/seed.py check "$RUNNER_TEMP/ids.json"
+      - name: Save the base to a file
+        id: save
+        run: |
+          set -euo pipefail
+          echo "sha256=$(python3 factory/gate/image/image.py save "$BASE_VERSION_IMAGE" base.tar.zst)" >> "$GITHUB_OUTPUT"
+          cp "$RUNNER_TEMP/base/manifest.json" manifest.json
+          { echo "### Base $VERSION"; echo '```json'; cat manifest.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: "base-${{ github.run_attempt }}", path: "base.tar.zst\nmanifest.json", compression-level: 0, retention-days: 7, if-no-files-found: error }
+      - name: Keep the server log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: base-stack-log, path: base-stack.log, retention-days: 14, if-no-files-found: ignore }
+
+  store:
+    name: store
+    needs: [plan, make]
+    if: inputs.store
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: factory, persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ needs.make.outputs.artifact }}" }
+      - name: Store it and write the record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.make.outputs.sha256 }}
+          BUILT_IMAGE: ${{ needs.make.outputs.image }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SEMOSS_SHA: ${{ needs.plan.outputs.semoss_sha }}
+          MONOLITH_SHA: ${{ needs.plan.outputs.monolith_sha }}
+          UI_SHA: ${{ needs.plan.outputs.ui_sha }}
+          MANIFEST: manifest.json
+        run: |
+          set -euo pipefail
+          target="${REGISTRY,,}/semoss-base"
+          echo "$GH_TOKEN" | docker login "${target%%/*}" -u "$GITHUB_ACTOR" --password-stdin
+          IMAGE_JSON=$(python3 factory/gate/image/image.py store base.tar.zst "$SHA256" "$BUILT_IMAGE" "$target" \
+            "run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$VERSION" latest-version)
+          export IMAGE_JSON
+          python3 factory/gate/image/image.py record base base-record.json
+          { echo "### Stored base $VERSION"; echo '```json'; cat base-record.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: base-record, path: base-record.json, retention-days: 90, if-no-files-found: error }

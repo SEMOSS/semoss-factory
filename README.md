@@ -12,7 +12,8 @@ How it should grow is in [FACTORY.md](FACTORY.md), which is a draft.
 | Workflow | When | What it does |
 | --- | --- | --- |
 | [Factory run](.github/workflows/factory.yml) | Weekdays at 06:00 UTC on `dev`, and by hand | Runs gates 1 to 4 and writes one table to the run's summary. While the scheduled run is red, it keeps one `factory-red` issue open here |
-| [Factory self-test](.github/workflows/selftest.yml) | Every push to `main` and every PR here | Lints the workflows and runs the API journeys against a stand-in server, including one planted failure that must be caught. Builds no SEMOSS code |
+| [Base database](.github/workflows/base.yml) | By hand | Makes the next version of the standard, made-up database that live copies start from, starts SEMOSS from it, and checks it. Stores it only when asked |
+| [Factory self-test](.github/workflows/selftest.yml) | Every push to `main` and every PR here | Lints the workflows and runs the API journeys against a stand-in server, including one planted failure that must be caught. Also stores a small image and packs a small base on a registry of its own. Builds no SEMOSS code |
 
 The gates in a factory run:
 
@@ -23,6 +24,10 @@ The gates in a factory run:
 | `e2e-smoke` | 3 | SEMOSS starts from this code with PostgreSQL and a fake model server, reports ready, and the API journeys pass: sign in, run a pixel, create and delete a project, call a model |
 | `browser-smoke` | 4 | The factory's own browser checks pass against this code and this semoss-ui: the sign-in page, signing in, the sidebar's Home button, a project's page, and no uncaught script errors. Report only: it never makes the run red |
 
+A run first turns every branch, tag or PR into one commit (`plan`), so a push in the middle of a
+run changes nothing. It then builds one image (`image`), and gates 3 and 4 both use that file. If
+semoss-ui doesn't build, gate 3 still runs, on the published UI, and gate 4 is skipped.
+
 ## Checking a branch or an open PR
 
 Actions, **Factory run**, **Run workflow**, then set any of the refs:
@@ -30,6 +35,25 @@ Actions, **Factory run**, **Run workflow**, then set any of the refs:
 - a branch, tag or commit, such as `dev` or `3f2c1a9`
 - an open PR as `refs/pull/123/head`, which reads the PR and changes nothing on it
 - a fork, by setting the repository too, such as `example/Semoss`
+
+## Storing the image for a live copy
+
+Tick **store_image** and the `store` job puts the image that the gates used in a registry. It then
+writes `image-record.json` (artifact `image-record`): the image by digest, and the repository, ref
+and commit of each part. The jobs that run the code under test have no registry login. `store` has
+one, and runs none of that code.
+
+- Images go to `ghcr.io/<owner>/<repo>/semoss`, or to the registry in the variable
+  `FACTORY_REGISTRY`. **Anyone can download an image from a public one.**
+- With `store_image` off, nothing is stored. The image still passes between jobs as an artifact
+  that is deleted after a day. In a public repository, anyone signed in to GitHub can download it
+  until then.
+- Set `FACTORY_KEEP_DAYS`, for example to `14`, and the scheduled run deletes older stored images.
+
+A base version is an image too: `semoss-base`, tagged `v1`, `v2` and so on, and never replaced. It
+is Postgres with the starter set inside. On an empty data folder it restores the databases, and
+`/base/files.tar.gz` holds the files that belong to them. SEMOSS deletes catalog rows whose files
+are missing, so always use both. `gate/compose.base.yml` shows how.
 
 ## Where it runs
 
@@ -45,7 +69,11 @@ version comes from Monolith's `pom.xml`, and each run makes its own test passwor
 
 | Path | What it is |
 | --- | --- |
-| `gate/start-stack/` | Builds Semoss, Monolith and (optionally) semoss-ui from the given refs, builds the product image, and starts it under names and a port of its own |
+| `gate/build-image/` | Builds Semoss, Monolith and semoss-ui from the given commits into the product image, and saves it to a file |
+| `gate/start-stack/` | Loads that file, checks it, and starts it under names and a port of its own |
+| `gate/image/image.py` | Finds commits, saves, loads and stores images, and writes the records. `bash gate/image/selftest.sh` checks it |
+| `gate/base/` | Builds, packs and checks a base version. `bash gate/base/selftest.sh` checks the packing |
+| `gate/compose.base.yml` | Starts the stack from a base version instead of an empty database |
 | `gate/compose.e2e.yml`, `init.sql` | The stack: the product image, PostgreSQL for the system databases, and the fake model server. It names a first admin (`SMSS_INITIAL_ADMIN`), because a server with none sends every API call to its setup page |
 | `gate/fake-llm/` | An OpenAI-compatible server that answers `FAKE-LLM: <your message>`, so runs never call a real model |
 | `gate/journeys/smoke.py` | The API journeys, with a JUnit report |

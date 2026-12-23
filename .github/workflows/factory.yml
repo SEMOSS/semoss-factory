@@ -9,6 +9,10 @@
 #
 # Runner: GitHub's own ubuntu-latest unless the repository variable FACTORY_RUNNER names an
 # AWS CodeBuild runner project, such as codebuild-semoss-github-runner. No secrets are used.
+#
+# The image is built once, by the image job, and the other jobs use that same file. The jobs
+# that run the code under test have no registry login. Only the store job does, it runs none
+# of that code, and it runs only when a person ticks store_image.
 name: Factory run
 
 on:
@@ -24,6 +28,7 @@ on:
       ui_repo: { description: semoss-ui repository, type: string, default: SEMOSS/semoss-ui }
       ui_ref: { description: "semoss-ui branch, SHA or refs/pull/N/head", type: string, default: dev }
       browser: { description: Also run the browser smoke suite (report only), type: boolean, default: true }
+      store_image: { description: "Store the image so a live copy can open from it. In a public registry anyone can download it", type: boolean, default: false }
 
 permissions:
   contents: read
@@ -40,18 +45,56 @@ env:
   UI_REPO: ${{ inputs.ui_repo || 'SEMOSS/semoss-ui' }}
   UI_REF: ${{ inputs.ui_ref || 'dev' }}
 
+  # The published image that this run's code goes on top of. The plan job pins it.
+  BASE_IMAGE: ${{ vars.FACTORY_BASE_IMAGE || 'quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest' }}
+  IMAGE: semoss-e2e:run-${{ github.run_id }}-${{ github.run_attempt }}
+
 jobs:
+  # Turns every ref into one commit, so that all jobs check the same code even when someone
+  # pushes in the middle of a run. It reads refs and runs nobody's code.
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      semoss_sha: ${{ steps.plan.outputs.semoss_sha }}
+      monolith_sha: ${{ steps.plan.outputs.monolith_sha }}
+      ui_sha: ${{ steps.plan.outputs.ui_sha }}
+      base: ${{ steps.plan.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Find the commits and the base image
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          semoss=$(python3 gate/image/image.py resolve "$SEMOSS_REPO" "$SEMOSS_REF")
+          monolith=$(python3 gate/image/image.py resolve "$MONOLITH_REPO" "$MONOLITH_REF")
+          ui=$(python3 gate/image/image.py resolve "$UI_REPO" "$UI_REF")
+          base=$(python3 gate/image/image.py pin "$BASE_IMAGE")
+          {
+            echo "semoss_sha=$semoss"
+            echo "monolith_sha=$monolith"
+            echo "ui_sha=$ui"
+            echo "base=$base"
+          } | tee -a "$GITHUB_OUTPUT"
+
   # Gate 2: Semoss and Monolith build together and their unit tests pass. The product
   # repos' own CI builds with -Dmaven.test.skip=true, so this is where those tests run.
   stack:
     name: stack
-    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    needs: plan
+    # Pinned to Ubuntu 24.04, like browser-smoke: Semoss's Playwright version has no
+    # browser packages for the 26.04 that ubuntu-latest is now.
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ env.SEMOSS_REPO }}", ref: "${{ env.SEMOSS_REF }}", path: Semoss, persist-credentials: false }
+        with: { repository: "${{ env.SEMOSS_REPO }}", ref: "${{ needs.plan.outputs.semoss_sha }}", path: Semoss, persist-credentials: false }
       - uses: actions/checkout@v4
-        with: { repository: "${{ env.MONOLITH_REPO }}", ref: "${{ env.MONOLITH_REF }}", path: Monolith, persist-credentials: false }
+        with: { repository: "${{ env.MONOLITH_REPO }}", ref: "${{ needs.plan.outputs.monolith_sha }}", path: Monolith, persist-credentials: false }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21", cache: maven, cache-dependency-path: "Semoss/pom.xml\nMonolith/pom.xml" }
       # Semoss is built first without its tests, so Monolith's tests run even on a day
@@ -66,6 +109,16 @@ jobs:
           cd Semoss
           mvn -s ./settings.xml --batch-mode versions:set-property -Dproperty=ci.version -DnewVersion="$version" -DgenerateBackupPoms=false
           mvn -s ./settings.xml --batch-mode clean install -DskipTests
+      # PlaywrightSessionUtilityTest opens WebKit. Playwright's own installer runs from
+      # Semoss's classpath, so the browser and its system libraries always fit the version
+      # in the pom of the code under test. If this step fails, the other tests still run.
+      - name: Install the browser the unit tests open
+        if: steps.semoss-build.outcome == 'success'
+        continue-on-error: true
+        working-directory: Semoss
+        run: |
+          mvn -s ./settings.xml --batch-mode org.codehaus.mojo:exec-maven-plugin:3.5.0:java -Dci.version="$VERSION" \
+            -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps webkit"
       - name: Semoss unit tests
         if: steps.semoss-build.outcome == 'success'
         working-directory: Semoss
@@ -91,11 +144,12 @@ jobs:
   # Dec 21, 2026 a whole-repo check on dev found 1,099 errors.
   ui-quality:
     name: ui-quality
+    needs: plan
     runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ env.UI_REPO }}", ref: "${{ env.UI_REF }}", path: semoss-ui, persist-credentials: false }
+        with: { repository: "${{ env.UI_REPO }}", ref: "${{ needs.plan.outputs.ui_sha }}", path: semoss-ui, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "26" }
       - uses: pnpm/action-setup@v4
@@ -125,23 +179,65 @@ jobs:
         run: |
           { echo "### Biome on semoss-ui (reported only)"; echo '```'; cat biome-summary.txt 2>/dev/null || echo "not run"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  # The product image, once. Its file goes to the next jobs and is deleted after a day.
+  image:
+    name: image
+    needs: plan
+    runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    # The names come from here too, because a re-run of only the failed jobs has a new attempt
+    # number while the image is still the first attempt's.
+    outputs:
+      image: ${{ env.IMAGE }}
+      artifact: image-${{ github.run_attempt }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      version: ${{ steps.build.outputs.version }}
+      ui_built: ${{ steps.build.outputs.ui_built }}
+    steps:
+      - name: Check out the factory
+        uses: actions/checkout@v4
+        with: { path: factory, persist-credentials: false }
+      - name: Build the image
+        id: build
+        uses: ./factory/gate/build-image
+        with:
+          semoss_repo: ${{ env.SEMOSS_REPO }}
+          semoss_sha: ${{ needs.plan.outputs.semoss_sha }}
+          monolith_repo: ${{ env.MONOLITH_REPO }}
+          monolith_sha: ${{ needs.plan.outputs.monolith_sha }}
+          ui_repo: ${{ env.UI_REPO }}
+          ui_sha: ${{ needs.plan.outputs.ui_sha }}
+          base: ${{ needs.plan.outputs.base }}
+          image: ${{ env.IMAGE }}
+          file: ${{ github.workspace }}/image.tar.zst
+      - name: Hand the image to the next jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ github.run_attempt }}
+          path: image.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   # Gate 3: the product starts from this code and the API journeys pass.
   e2e-smoke:
     name: e2e-smoke
+    needs: image
     runs-on: ${{ vars.FACTORY_RUNNER != '' && format('{0}-{1}-{2}', vars.FACTORY_RUNNER, github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 75
     steps:
       - name: Check out the factory
         uses: actions/checkout@v4
         with: { path: factory, persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ needs.image.outputs.artifact }}" }
       - name: Start the stack
         id: stack
         uses: ./factory/gate/start-stack
         with:
-          semoss_repo: ${{ env.SEMOSS_REPO }}
-          semoss_ref: ${{ env.SEMOSS_REF }}
-          monolith_repo: ${{ env.MONOLITH_REPO }}
-          monolith_ref: ${{ env.MONOLITH_REF }}
+          file: ${{ github.workspace }}/image.tar.zst
+          sha256: ${{ needs.image.outputs.sha256 }}
+          image: ${{ needs.image.outputs.image }}
       - name: Run the API journeys
         env:
           SEMOSS_URL: ${{ steps.stack.outputs.url }}/Monolith
@@ -194,7 +290,9 @@ jobs:
   # and this semoss-ui. Report only: its result never makes the run red.
   browser-smoke:
     name: browser-smoke
-    if: github.event_name == 'schedule' || inputs.browser
+    needs: image
+    # Without this run's own UI in the image there is nothing for a browser to check.
+    if: (github.event_name == 'schedule' || inputs.browser) && needs.image.outputs.ui_built == 'true'
     continue-on-error: true
     # Pinned to Ubuntu 24.04, which Playwright supports; on Dec 22, 2026 ubuntu-latest
     # was 26.04 and Playwright would not install Chromium there.
@@ -204,16 +302,15 @@ jobs:
       - name: Check out the factory
         uses: actions/checkout@v4
         with: { path: factory, persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ needs.image.outputs.artifact }}" }
       - name: Start the stack
         id: stack
         uses: ./factory/gate/start-stack
         with:
-          semoss_repo: ${{ env.SEMOSS_REPO }}
-          semoss_ref: ${{ env.SEMOSS_REF }}
-          monolith_repo: ${{ env.MONOLITH_REPO }}
-          monolith_ref: ${{ env.MONOLITH_REF }}
-          ui_repo: ${{ env.UI_REPO }}
-          ui_ref: ${{ env.UI_REF }}
+          file: ${{ github.workspace }}/image.tar.zst
+          sha256: ${{ needs.image.outputs.sha256 }}
+          image: ${{ needs.image.outputs.image }}
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - name: Install Playwright and Chromium
@@ -260,11 +357,78 @@ jobs:
           docker compose -f compose.e2e.yml -p "$E2E_PROJECT" down -v || true
           docker image rm "$SEMOSS_E2E_IMAGE" || true
 
+  # Stores the image and writes down its digest and the code it came from. It is the only job
+  # with a registry login, and it runs none of the code under test: it checks the same file the
+  # gates used, pushes it, and reads the digest back from the registry. It doesn't wait for the
+  # gates, because a reviewer may want to open a failing pull request too.
+  store:
+    name: store
+    needs: [plan, image]
+    if: inputs.store_image && needs.image.outputs.ui_built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: factory, persist-credentials: false }
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af > /dev/null || true
+          df -h / | tail -1
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ needs.image.outputs.artifact }}" }
+      - name: Store it and write the record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY: ${{ vars.FACTORY_REGISTRY || format('ghcr.io/{0}', github.repository) }}
+          SHA256: ${{ needs.image.outputs.sha256 }}
+          BUILT_IMAGE: ${{ needs.image.outputs.image }}
+          VERSION: ${{ needs.image.outputs.version }}
+          BUILT_FROM: ${{ needs.plan.outputs.base }}
+          SEMOSS_SHA: ${{ needs.plan.outputs.semoss_sha }}
+          MONOLITH_SHA: ${{ needs.plan.outputs.monolith_sha }}
+          UI_SHA: ${{ needs.plan.outputs.ui_sha }}
+        run: |
+          set -euo pipefail
+          target="${REGISTRY,,}/semoss"
+          echo "$GH_TOKEN" | docker login "${target%%/*}" -u "$GITHUB_ACTOR" --password-stdin
+          IMAGE_JSON=$(python3 factory/gate/image/image.py store image.tar.zst "$SHA256" "$BUILT_IMAGE" "$target" \
+            "run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$(python3 factory/gate/image/image.py code-tag)")
+          export IMAGE_JSON
+          python3 factory/gate/image/image.py record image image-record.json
+          { echo "### Stored image"; echo '```json'; cat image-record.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: image-record, path: image-record.json, retention-days: 90, if-no-files-found: error }
+
+  # Deletes stored pull request images past their age, so they don't pile up. Off until the
+  # repository variable FACTORY_KEEP_DAYS holds a number. Base versions are a separate package
+  # and stay.
+  cleanup:
+    name: cleanup
+    if: github.event_name == 'schedule' && vars.FACTORY_KEEP_DAYS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ github.event.repository.name }}
+          DAYS: ${{ vars.FACTORY_KEEP_DAYS }}
+        run: python3 gate/image/image.py prune "$OWNER" "$NAME/semoss" "$DAYS" --yes
+
   # One table for the run, and, for the scheduled run on dev only, one open issue in this
   # repository while it is red. Nothing is posted anywhere else.
   report:
     name: report
-    needs: [stack, ui-quality, e2e-smoke, browser-smoke]
+    needs: [plan, stack, ui-quality, image, e2e-smoke, browser-smoke, store]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -277,6 +441,11 @@ jobs:
           UI: ${{ needs.ui-quality.result }}
           E2E: ${{ needs.e2e-smoke.result }}
           BROWSER: ${{ needs.browser-smoke.result }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+          STORE: ${{ needs.store.result }}
+          SEMOSS_SHA: ${{ needs.plan.outputs.semoss_sha }}
+          MONOLITH_SHA: ${{ needs.plan.outputs.monolith_sha }}
+          UI_SHA: ${{ needs.plan.outputs.ui_sha }}
         run: |
           {
             echo "## Factory run"
@@ -287,6 +456,10 @@ jobs:
             echo "| Gate 2: Semoss + Monolith build and unit tests | $SEMOSS_REPO@$SEMOSS_REF, $MONOLITH_REPO@$MONOLITH_REF | $STACK |"
             echo "| Gate 3: API journeys on a running stack | same | $E2E |"
             echo "| Gate 4: browser checks (report only) | same, with $UI_REPO@$UI_REF | $BROWSER |"
+            echo "| The image that gates 3 and 4 use | all three | $IMAGE_RESULT |"
+            echo "| Storing that image | all three | $STORE |"
+            echo ""
+            echo "Commits: Semoss \`${SEMOSS_SHA:0:12}\`, Monolith \`${MONOLITH_SHA:0:12}\`, semoss-ui \`${UI_SHA:0:12}\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep one issue open here while the scheduled run is red
         if: github.event_name == 'schedule'
