@@ -119,8 +119,34 @@ jobs:
         run: |
           mvn -s ./settings.xml --batch-mode org.codehaus.mojo:exec-maven-plugin:3.5.0:java -Dci.version="$VERSION" \
             -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install --with-deps webkit"
+      # PandasCompatibilityTests runs the pandas code that Semoss writes on a real pandas, and
+      # skips itself when it finds no Python. It gets SEMOSS's Python version and only the
+      # packages it uses, each as Semoss's own pyproject.toml asks for it. The job's own
+      # python stays as it was. If a step here fails, the other tests still run and the job
+      # is red, since a skip alone would go unseen.
+      - uses: actions/setup-python@v5
+        id: python
+        with: { python-version: "3.14", update-environment: false }
+      - name: Install pandas for the unit tests
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/semoss-test-python"
+          "$PYTHON" -m venv "$venv"
+          "$PYTHON" - > "$RUNNER_TEMP/semoss-test-requirements.txt" <<'EOF'
+          import re, tomllib
+          wanted = ["numpy", "pandas", "pyjarowinkler", "thefuzz"]
+          with open("Semoss/py/install_config/pyproject.toml", "rb") as f:
+              listed = tomllib.load(f)["project"]["dependencies"]
+          by_name = {re.match(r"[\w.-]+", line)[0].lower(): line for line in listed}
+          print("\n".join(by_name[name] for name in wanted))
+          EOF
+          "$venv/bin/python" -m pip install --quiet -r "$RUNNER_TEMP/semoss-test-requirements.txt"
+          "$venv/bin/python" -m pip list
+          echo "SEMOSS_TEST_PYTHON=$venv/bin/python" >> "$GITHUB_ENV"
       - name: Semoss unit tests
-        if: steps.semoss-build.outcome == 'success'
+        if: always() && steps.semoss-build.outcome == 'success'
         working-directory: Semoss
         # The test phase, not surefire:test alone, so the plugins that set up the test JVM
         # (its argLine) run first. The code is already compiled, so this only runs the tests.
