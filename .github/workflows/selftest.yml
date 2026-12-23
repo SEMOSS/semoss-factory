@@ -28,6 +28,12 @@ jobs:
         run: |
           docker compose -f gate/compose.e2e.yml config -q
           E2E_PASSWORD=x docker compose -f gate/compose.selftest.yml config -q
+          BASE_VERSION_IMAGE=x COPY_PASSWORD_SALT=x COPY_PASSWORD_HASH=x \
+            docker compose -f gate/compose.e2e.yml -f gate/compose.base.yml config -q
+      - name: An image is stored by the digest of the one that was tested
+        run: bash gate/image/selftest.sh
+      - name: A base brings back its data, and a failed restore never looks done
+        run: bash gate/base/selftest.sh
       - name: Journeys pass against the stand-in server
         run: bash gate/selftest.sh
       - name: A failing step fails the journeys

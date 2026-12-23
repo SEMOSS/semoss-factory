@@ -1,0 +1,33 @@
+# Used on top of compose.e2e.yml to start SEMOSS from a base version instead of empty:
+#   docker compose -f compose.e2e.yml -f compose.base.yml ...
+# BASE_VERSION_IMAGE is the base, and the two COPY_PASSWORD_ settings come from pack.py password.
+services:
+  base-files:
+    image: ${BASE_VERSION_IMAGE:?set BASE_VERSION_IMAGE}
+    entrypoint: ["cp", "/base/files.tar.gz", "/work/"]
+    volumes: ["base-files:/work"]
+
+  semoss:
+    # Everything the base added goes in before SEMOSS starts, because SEMOSS deletes catalog
+    # rows whose files are missing.
+    command: /bin/bash -c "tar -xzf /work/files.tar.gz -C /opt/semosshome --no-same-owner && exec runCS.sh"
+    volumes: ["base-files:/work:ro"]
+    environment:
+      # The base already has its admin.
+      SMSS_INITIAL_ADMIN: !reset null
+    depends_on:
+      base-files:
+        condition: service_completed_successfully
+
+  db:
+    image: ${BASE_VERSION_IMAGE}
+    volumes: !reset []
+    environment:
+      COPY_PASSWORD_SALT: ${COPY_PASSWORD_SALT:?set by pack.py password}
+      COPY_PASSWORD_HASH: ${COPY_PASSWORD_HASH:?set by pack.py password}
+    healthcheck:
+      # Without the file, a restore that stopped half way would look healthy after a restart.
+      test: ["CMD-SHELL", "test -f /var/lib/postgresql/.base-restored && pg_isready -h 127.0.0.1 -U myuser"]
+
+volumes:
+  base-files:

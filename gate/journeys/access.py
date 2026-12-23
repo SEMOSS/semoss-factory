@@ -20,6 +20,7 @@ changes above it, and that taking someone out of a team takes their access away.
 
 Settings come from the environment, as for smoke.py:
   SEMOSS_URL, E2E_PASSWORD, E2E_MODEL_ENDPOINT, ACCESS_JUNIT (default access-junit.xml)
+  E2E_SET_NAME, E2E_STORE_ROOT   only for the base database job; see gate/base/
 """
 import json
 import os
@@ -37,7 +38,10 @@ Fail = smoke.Fail
 PASSWORD = smoke.PASSWORD
 MODEL_ENDPOINT = smoke.MODEL_ENDPOINT or "http://fake-llm:8000/v1"
 JUNIT = os.environ.get("ACCESS_JUNIT", "access-junit.xml")
-RUN_ID = uuid.uuid4().hex[:8]
+# The base database job names its starter set "base" and keeps the file store's folder where
+# the base's files are packed from. Every other run makes up names of its own.
+RUN_ID = os.environ.get("E2E_SET_NAME") or uuid.uuid4().hex[:8]
+STORE_ROOT = os.environ.get("E2E_STORE_ROOT", "/opt/semosshome")
 
 PEOPLE = ["e2e-admin", "e2e-owner", "e2e-editor", "e2e-reader", "e2e-outsider"]
 TEAMS = {"factory-editors": ["e2e-editor"], "factory-readers": ["e2e-reader"]}
@@ -152,7 +156,7 @@ def seed(state):
     ids["model"] = new_id(owner.pixel(
         f'CreateModelEngine(catalogName=["factory-model-{RUN_ID}"], modelDetails=[{json.dumps(details)}], global=[false]);'),
         "engine_id", "database_id")
-    store = {"STORAGE_TYPE": "LOCAL_FILE_SYSTEM", "PATH_PREFIX": f"/opt/semosshome/factory-store-{RUN_ID}"}
+    store = {"STORAGE_TYPE": "LOCAL_FILE_SYSTEM", "PATH_PREFIX": f"{STORE_ROOT}/factory-store-{RUN_ID}"}
     ids["store"] = new_id(admin.pixel(
         f'CreateStorageEngine(storage=["factory-store-{RUN_ID}"], storageDetails=[{json.dumps(store)}], global=[false]);'),
         "engine_id", "database_id")
